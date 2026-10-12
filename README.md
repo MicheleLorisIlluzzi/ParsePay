@@ -65,7 +65,7 @@ e ottenere automaticamente una spesa registrata, categorizzata e (se serve) divi
 
 ## Gruppo di lavoro
 
-- *Michele Loris Illuzzi* — [@username-github](https://github.com/username-github)
+- *Michele Loris Illuzzi* — [lorissurvivor](https://github.com/lorisurvivor)
 - *Davide Galano* — [davidegalano05-design](https://github.com/davidegalano05-design)
 
 ## Licenza
