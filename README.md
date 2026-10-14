@@ -1,6 +1,6 @@
 # Web App finanziaria
 
-Web app di gestione del bilancio personale e condiviso in cui le spese si inseriscono in **linguaggio naturale**. Un LLM open source (Llama 3) converte il testo in dati strutturati JSON, e il sistema stima le spese future a partire dallo storico.
+web app di gestione del bilancio personale e condiviso in cui le spese si inseriscono in **linguaggio naturale**. Un LLM open source (Llama 3) converte il testo in dati strutturati JSON, e il sistema stima le spese future a partire dallo storico.
 
 > Progetto d'esame di **Ingegneria del Software** — Politecnico di Bari, A.A. 2026/2027.
 
