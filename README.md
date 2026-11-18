@@ -1,4 +1,4 @@
-# [Nome Progetto]
+# ParsePay
 
 Applicazione web di finanza personale basata sul paradigma **Natural Language First**. Il sistema consente di registrare, consultare, modificare ed eliminare spese personali e condivise tramite linguaggio naturale, separando rigorosamente l'interpretazione semantica (affidata a un LLM) dalla logica matematica e dalla persistenza dei dati (gestite da un backend deterministico).
 
@@ -59,7 +59,7 @@ Applicazione web di finanza personale basata sul paradigma **Natural Language Fi
 ### 1. Clonazione e Configurazione Ambiente
 
 ```bash
-git clone [URL-del-repository]
+git clone github.com/davidegalano05-design/ParsePay
 cd [nome-cartella-repo]
 ```
 
@@ -123,5 +123,5 @@ Ai fini dello sviluppo e del collaudo del prototipo accademico, l'applicazione u
 
 ## Autori
 
-* [Nome Cognome 1] - [GitHub/Email]
-* [Nome Cognome 2] - [GitHub/Email]
+* Davide Galano - davidegalano05-design / davidegalano05@gmail.com
+* Michele Loris Illuzzi - MicheleLorisIlluzzi / illuzzimichele05@gmail.com
