@@ -1,8 +1,8 @@
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Optional
+from typing import Any, Optional
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from backend.models import IntentType, SplitStatus, TransactionStatus
 
@@ -103,6 +103,21 @@ class SplitRead(SplitBase):
 
     id: str
     transaction_id: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def _resolve_contact_name(cls, data: Any) -> Any:
+        if hasattr(data, "effective_participant_name"):
+            return {
+                "id": data.id,
+                "transaction_id": data.transaction_id,
+                "contact_uuid": data.contact_uuid,
+                "participant_name": data.effective_participant_name,
+                "share_amount": data.share_amount,
+                "status": data.status,
+            }
+        return data
+
 
 
 class TransactionDraft(BaseModel):

@@ -113,7 +113,7 @@ class DatabaseRepository:
         # Ricarica esplicitamente le quote associate
         stmt = (
             select(Transaction)
-            .options(selectinload(Transaction.splits))
+            .options(selectinload(Transaction.splits).selectinload(Split.contact))
             .where(Transaction.id == tx.id)
         )
         return self.db.execute(stmt).scalar_one()
@@ -121,7 +121,7 @@ class DatabaseRepository:
     def get_transaction_by_id(self, tx_id: str, user_id: str) -> Optional[Transaction]:
         stmt = (
             select(Transaction)
-            .options(selectinload(Transaction.splits))
+            .options(selectinload(Transaction.splits).selectinload(Split.contact))
             .where(and_(Transaction.id == tx_id, Transaction.user_id == user_id))
         )
         return self.db.execute(stmt).scalar_one_or_none()
@@ -162,7 +162,7 @@ class DatabaseRepository:
 
         stmt = (
             select(Transaction)
-            .options(selectinload(Transaction.splits))
+            .options(selectinload(Transaction.splits).selectinload(Split.contact))
             .where(and_(*conditions))
             .order_by(Transaction.date.desc(), Transaction.id.desc())
         )

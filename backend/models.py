@@ -159,6 +159,14 @@ class Split(Base):
         """Segna la quota come saldata."""
         self.status = SplitStatus.SETTLED
 
+    @property
+    def effective_participant_name(self) -> str:
+        """Usa il nome aggiornato del contatto se esiste ancora, altrimenti lo snapshot."""
+        if self.contact is not None:
+            return self.contact.display_name
+        return self.participant_name
+
+
 
 class Budget(Base):
     __tablename__ = "budgets"
