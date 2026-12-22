@@ -7,6 +7,20 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from backend.models import IntentType, SplitStatus, TransactionStatus
 
 
+DEFAULT_CATEGORIES: tuple[str, ...] = (
+    "Alimentari",
+    "Ristoranti",
+    "Trasporti",
+    "Casa e Bollette",
+    "Svago",
+    "Salute",
+    "Shopping",
+    "Istruzione",
+    "Abbonamenti",
+    "Altro",
+)
+
+
 # ==============================================================================
 # Schemi per il Semantic Parser LLM (NFR4)
 # ==============================================================================
