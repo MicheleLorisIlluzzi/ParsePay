@@ -1,4 +1,4 @@
-from datetime import date, datetime, timezone
+from datetime import date as DateType, datetime, timezone
 from decimal import Decimal
 from enum import Enum
 from typing import Optional
@@ -105,7 +105,7 @@ class Transaction(Base):
     )
     # Numeric(10, 2) evita errori di arrotondamento float (FR4, FR5, NFR3)
     total_amount: Mapped[Decimal] = mapped_column(Numeric(10, 2, asdecimal=True), nullable=False)
-    date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    date: Mapped[DateType] = mapped_column(Date, nullable=False, index=True)
     category: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
     description: Mapped[str] = mapped_column(String(255), nullable=False)
     # payer_id può contenere User.id (se ha pagato l'utente) o Contact.uuid (se ha anticipato un contatto)

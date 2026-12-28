@@ -1,4 +1,4 @@
-from datetime import date, datetime
+import datetime as dt
 from decimal import Decimal
 from typing import Any, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -38,7 +38,7 @@ class ParsedPayload(BaseModel):
     """
     intent: IntentType
     total_amount: Optional[Decimal] = Field(default=None, gt=Decimal("0"))
-    date: Optional[date] = None
+    date: Optional[dt.date] = None
     category: Optional[str] = None
     description: Optional[str] = None
     payer_name: Optional[str] = None
@@ -46,19 +46,28 @@ class ParsedPayload(BaseModel):
     custom_shares: list[CustomShareInput] = Field(default_factory=list)
 
     # Campi opzionali per interrogazione storico (FR6) e modifica/eliminazione NL (FR11)
-    date_from: Optional[date] = None
-    date_to: Optional[date] = None
+    date_from: Optional[dt.date] = None
+    date_to: Optional[dt.date] = None
     target_description: Optional[str] = None
     new_amount: Optional[Decimal] = Field(default=None, gt=Decimal("0"))
     new_category: Optional[str] = None
 
-    @field_validator("category", "description", "payer_name", "target_description", "new_category")
+    @field_validator("description", "payer_name", "target_description")
     @classmethod
     def _strip_optional_strings(cls, v: Optional[str]) -> Optional[str]:
         if v is None:
             return None
         cleaned = v.strip()
         return cleaned if cleaned else None
+
+    @field_validator("category", "new_category")
+    @classmethod
+    def _normalize_category(cls, v: Optional[str]) -> Optional[str]:
+        if v is None or not v.strip():
+            return None
+        mapping = {c.lower(): c for c in DEFAULT_CATEGORIES}
+        return mapping.get(v.strip().lower(), "Altro")
+
 
     @field_validator("participants")
     @classmethod
@@ -83,7 +92,7 @@ class UserRead(BaseModel):
 
     id: str
     email: str
-    tos_accepted_at: Optional[datetime] = None
+    tos_accepted_at: Optional[dt.datetime] = None
 
 
 class ContactCreate(BaseModel):
@@ -137,7 +146,7 @@ class SplitRead(SplitBase):
 class TransactionDraft(BaseModel):
     """Bozza deterministica inviata alla card HITL prima della conferma (FR2)."""
     total_amount: Decimal = Field(..., gt=Decimal("0"))
-    date: date
+    date: dt.date
     category: str = Field(..., min_length=1, max_length=80)
     description: str = Field(..., min_length=1, max_length=255)
     payer_id: str
@@ -148,7 +157,7 @@ class TransactionDraft(BaseModel):
 
 class TransactionUpdate(BaseModel):
     total_amount: Optional[Decimal] = Field(default=None, gt=Decimal("0"))
-    date: Optional[date] = None
+    date: Optional[dt.date] = None
     category: Optional[str] = Field(default=None, min_length=1, max_length=80)
     description: Optional[str] = Field(default=None, min_length=1, max_length=255)
 
@@ -159,7 +168,7 @@ class TransactionRead(BaseModel):
     id: str
     user_id: str
     total_amount: Decimal
-    date: date
+    date: dt.date
     category: str
     description: str
     payer_id: str
