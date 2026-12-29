@@ -136,11 +136,17 @@ class ForecastEngine:
                 )
             elif projected_total > limit or util_pct >= 80.0:
                 alert_level = "WARNING"
+                outlier_label = (
+                    "1 spesa straordinaria"
+                    if len(outliers) == 1
+                    else f"{len(outliers)} spese straordinarie"
+                )
                 outlier_note = (
-                    f" (esclusi {len(outliers)} outlier per {outlier_amount} € dal ritmo giornaliero)"
+                    f" (isolata {outlier_label} per {outlier_amount} € dal ritmo giornaliero)"
                     if outliers
                     else ""
                 )
+
                 message = (
                     f"Attenzione su {budget.category}: proiezione fine mese {projected_total} € "
                     f"contro un limite di {limit} €{outlier_note}."

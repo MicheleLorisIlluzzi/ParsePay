@@ -1,15 +1,17 @@
 import datetime as dt
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Optional
+from typing import Any, Optional
 
 from backend.models import Contact, SplitStatus, Transaction
 from backend.schemas import (
     DEFAULT_CATEGORIES,
     CustomShareInput,
     ParsedPayload,
+    SettlementDraft,
     SplitBase,
     TransactionDraft,
 )
+
 
 USER_SELF_ALIASES = {"tu", "io", "me", "me stesso", "me stessa", "utente"}
 TWO_PLACES = Decimal("0.01")
@@ -31,33 +33,49 @@ class AccountingEngine:
     Esegue tutte le ripartizioni in aritmetica decimale esatta.
     """
 
+    @staticmethod
+    def _strip_italian_article(raw: str) -> str:
+        text = " ".join(raw.strip().lower().split())
+        prefixes = (
+            "i miei ", "le mie ", "il mio ", "la mia ",
+            "miei ", "mie ", "mio ", "mia ",
+            "gli ", "il ", "la ", "lo ", "i ", "le ",
+        )
+        for pref in prefixes:
+            if text.startswith(pref):
+                return text[len(pref):].strip()
+        return text
+
+    @staticmethod
+    def _alias_variants(term: str) -> set[str]:
+        """Genera varianti singolare/plurale italiane (es. 'coinquilini' -> 'coinquilino')."""
+        variants = {term}
+        if len(term) > 3:
+            if term.endswith("i"):
+                variants.add(term[:-1] + "o")
+                variants.add(term[:-1] + "e")
+                variants.add(term[:-1] + "a")
+            elif term.endswith("e"):
+                variants.add(term[:-1] + "a")
+        return variants
+
     def resolve_contact(
         self, raw_name: str, contacts: list[Contact]
     ) -> Optional[Contact]:
-        """
-        Risolve un nome testuale contro la rubrica UUID dell'utente (FR3):
-        1) corrispondenza esatta su display_name o alias (case-insensitive);
-        2) corrispondenza univoca sul prefisso del nome (es. 'Marco' -> 'Marco Rossi'
-           solo se esiste un unico contatto che inizia con 'Marco ').
-        """
-        target = raw_name.strip().lower()
+        """Restituisce la prima corrispondenza trovata su nome esatto, alias o primo nome."""
+        target = self._strip_italian_article(raw_name)
         if not target:
             return None
 
-        # 1) Match esatto su display_name o alias
         for contact in contacts:
             if contact.display_name.strip().lower() == target:
                 return contact
             if contact.alias and contact.alias.strip().lower() == target:
                 return contact
 
-        # 2) Match univoco sul primo nome (evita ambiguità tra due 'Marco')
-        prefix_matches = [
-            c for c in contacts
-            if c.display_name.strip().lower().startswith(f"{target} ")
-        ]
-        if len(prefix_matches) == 1:
-            return prefix_matches[0]
+        for contact in contacts:
+            if contact.display_name.strip().lower().startswith(f"{target} "):
+                return contact
 
         return None
 
@@ -65,6 +83,60 @@ class AccountingEngine:
         if not name:
             return True
         return name.strip().lower() in USER_SELF_ALIASES
+
+    def _resolve_participant_entries(
+        self, raw_name: str, contacts: list[Contact]
+    ) -> tuple[list[tuple[Optional[str], str]], list[str]]:
+        """
+        Risolve un partecipante singolo o un gruppo/ruolo (es. 'coinquilini' ->
+        tutti i contatti in rubrica con nome breve 'coinquilino').
+        """
+        if self._is_self(raw_name):
+            return [(None, "Tu")], []
+
+        cleaned = self._strip_italian_article(raw_name)
+        if not cleaned:
+            return [], []
+
+        # 1) Match su nome esatto di una persona
+        for c in contacts:
+            if c.display_name.strip().lower() == cleaned:
+                return [(c.uuid, c.display_name)], []
+
+        # 2) Match su alias (anche plurale: 'coinquilini' -> tutti i 'coinquilino')
+        variants = self._alias_variants(cleaned)
+        alias_matches = [
+            c for c in contacts
+            if c.alias and c.alias.strip().lower() in variants
+        ]
+        if alias_matches:
+            exact_alias_only = [
+                c for c in alias_matches if c.alias and c.alias.strip().lower() == cleaned
+            ]
+            if len(alias_matches) > 1 and not exact_alias_only:
+                return [(c.uuid, c.display_name) for c in alias_matches], []
+            if len(exact_alias_only) == 1:
+                return [(exact_alias_only[0].uuid, exact_alias_only[0].display_name)], []
+            if cleaned != (alias_matches[0].alias or "").strip().lower():
+                return [(c.uuid, c.display_name) for c in alias_matches], []
+            return [(alias_matches[0].uuid, alias_matches[0].display_name)], []
+
+        # 3) Prima corrispondenza sul prefisso del nome (es. 'loris' -> 'loris di tullio')
+        for c in contacts:
+            if c.display_name.strip().lower().startswith(f"{cleaned} "):
+                return [(c.uuid, c.display_name)], []
+
+        return [(None, raw_name.strip())], [raw_name.strip()]
+
+    def _resolve_participant_key(
+        self, raw_name: str, contacts: list[Contact]
+    ) -> tuple[tuple[Optional[str], str], bool]:
+        if self._is_self(raw_name):
+            return (None, "Tu"), False
+        contact = self.resolve_contact(raw_name, contacts)
+        if contact is not None:
+            return (contact.uuid, contact.display_name), False
+        return (None, raw_name.strip()), True
 
     def calculate_equal_splits(
         self,
@@ -74,8 +146,7 @@ class AccountingEngine:
     ) -> list[SplitBase]:
         """
         Divide total_amount in parti uguali tra i partecipanti (FR4, FR5).
-        L'eventuale centesimo dispari (resto della divisione intera in centesimi)
-        viene assegnato al pagatore, garantendo somma(quote) == total_amount.
+        L'eventuale centesimo dispari viene assegnato al pagatore.
         """
         if total_amount <= Decimal("0"):
             raise ValueError("L'importo totale deve essere maggiore di zero.")
@@ -85,7 +156,6 @@ class AccountingEngine:
         total_cents = _to_cents(total_amount)
         base_cents, remainder_cents = divmod(total_cents, len(participants))
 
-        # Individua l'indice del pagatore per assegnargli il resto (default: primo partecipante)
         payer_index = 0
         for idx, participant in enumerate(participants):
             if participant == payer_key:
@@ -115,22 +185,24 @@ class AccountingEngine:
         payer_key: tuple[Optional[str], str],
     ) -> tuple[list[SplitBase], list[str]]:
         """
-        Calcola quote personalizzate (FR4, FR5).
-        Se l'utente specifica solo alcune quote esplicite (es. 'Marco 10€ su 30€'),
-        distribuisce il residuo (20€) in parti uguali tra gli altri partecipanti.
+        Calcola quote personalizzate (supportando anche gruppi come 'coinquilini'
+        in custom_shares) e distribuisce l'eventuale residuo tra gli altri partecipanti.
         """
         total_cents = _to_cents(total_amount)
         unresolved: list[str] = []
         explicit_map: dict[tuple[Optional[str], str], int] = {}
 
-        # Risolve i nomi presenti in custom_shares
         for item in custom_shares:
-            key, is_unresolved = self._resolve_participant_key(item.participant_name, contacts)
-            if is_unresolved:
-                unresolved.append(item.participant_name)
-            explicit_map[key] = explicit_map.get(key, 0) + _to_cents(item.amount)
+            entries, entry_unresolved = self._resolve_participant_entries(
+                item.participant_name, contacts
+            )
+            for name in entry_unresolved:
+                if name not in unresolved:
+                    unresolved.append(name)
+            share_cents = _to_cents(item.amount)
+            for key in entries:
+                explicit_map[key] = explicit_map.get(key, 0) + share_cents
 
-        # Unisce i partecipanti espliciti e quelli della lista participants senza duplicati
         ordered_participants: list[tuple[Optional[str], str]] = []
         for key in list(participants) + list(explicit_map.keys()):
             if key not in ordered_participants:
@@ -152,7 +224,6 @@ class AccountingEngine:
                 f"non coincide con il totale ({total_amount.quantize(TWO_PLACES)} €)."
             )
 
-        # Distribuisce l'eventuale residuo tra i partecipanti senza quota esplicita
         rem_map: dict[tuple[Optional[str], str], int] = {}
         if remaining_participants:
             base_cents, extra_cents = divmod(remaining_cents, len(remaining_participants))
@@ -180,16 +251,6 @@ class AccountingEngine:
 
         return splits, unresolved
 
-    def _resolve_participant_key(
-        self, raw_name: str, contacts: list[Contact]
-    ) -> tuple[tuple[Optional[str], str], bool]:
-        if self._is_self(raw_name):
-            return (None, "Tu"), False
-        contact = self.resolve_contact(raw_name, contacts)
-        if contact is not None:
-            return (contact.uuid, contact.display_name), False
-        return (None, raw_name.strip()), True
-
     def build_transaction_draft(
         self,
         payload: ParsedPayload,
@@ -201,10 +262,6 @@ class AccountingEngine:
         Trasforma un ParsedPayload validato in una TransactionDraft pronta
         per la revisione Human-in-the-Loop (FR2), senza scrivere sul database.
         """
-        if payload.total_amount is None or payload.total_amount <= Decimal("0"):
-            raise ValueError("Importo totale mancante o non valido nella frase.")
-
-        total_amount = payload.total_amount.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
         tx_date = payload.date or reference_date or dt.date.today()
         category = payload.category if payload.category in DEFAULT_CATEGORIES else "Altro"
         description = payload.description or f"Spesa {category}"
@@ -224,28 +281,67 @@ class AccountingEngine:
                 payer_name = payer_contact.display_name
                 payer_key = (payer_contact.uuid, payer_contact.display_name)
             else:
-                # Fallback sicuro: assegna provvisoriamente a user_id e segnala nella card HITL
                 payer_id = user_id
                 payer_name = payload.payer_name.strip()
                 payer_key = (None, payer_name)
                 unresolved.append(payer_name)
 
-        # Risoluzione partecipanti (rimuove duplicati preservando l'ordine)
+        # Risoluzione partecipanti (espandendo gruppi come 'coinquilini')
         resolved_participants: list[tuple[Optional[str], str]] = []
         for raw_p in payload.participants:
-            key, is_unresolved = self._resolve_participant_key(raw_p, contacts)
-            if is_unresolved and raw_p.strip() not in unresolved:
-                unresolved.append(raw_p.strip())
-            if key not in resolved_participants:
-                resolved_participants.append(key)
+            entries, entry_unresolved = self._resolve_participant_entries(raw_p, contacts)
+            for name in entry_unresolved:
+                if name not in unresolved:
+                    unresolved.append(name)
+            for key in entries:
+                if key not in resolved_participants:
+                    resolved_participants.append(key)
+
+        # Assicura che il pagatore sia incluso se la spesa è condivisa
+        if resolved_participants and payer_key not in resolved_participants:
+            resolved_participants.insert(0, payer_key)
+
+        # Determinazione importo totale (anche se espresso solo "a testa")
+        if payload.total_amount is not None and payload.total_amount > Decimal("0"):
+            total_amount = payload.total_amount.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+        elif payload.share_per_person is not None and payload.share_per_person > Decimal("0"):
+            count = max(1, len(resolved_participants))
+            total_amount = (payload.share_per_person * Decimal(count)).quantize(
+                TWO_PLACES, rounding=ROUND_HALF_UP
+            )
+        else:
+            raise ValueError("Importo totale mancante o non valido nella frase.")
+
+        # Gestione mista: totale esplicito + quota "a testa" per gli altri partecipanti
+        # (es. "ho speso 16 euro, i miei coinquilini devono darmi 4 euro a testa")
+        effective_custom_shares = list(payload.custom_shares)
+        if (
+            not effective_custom_shares
+            and payload.total_amount is not None
+            and payload.share_per_person is not None
+            and len(resolved_participants) > 1
+        ):
+            non_payers = [p for p in resolved_participants if p != payer_key]
+            per_person = payload.share_per_person.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+            if (
+                non_payers
+                and per_person * Decimal(len(resolved_participants)) != total_amount
+                and per_person * Decimal(len(non_payers)) <= total_amount
+            ):
+                effective_custom_shares = [
+                    CustomShareInput(participant_name=p[1], amount=per_person)
+                    for p in non_payers
+                ]
 
         # Calcolo quote (solo se è una spesa condivisa)
         splits: list[SplitBase] = []
-        if payload.custom_shares:
+        if effective_custom_shares:
+            if payer_key not in resolved_participants:
+                resolved_participants.insert(0, payer_key)
             splits, custom_unresolved = self.calculate_custom_splits(
                 total_amount=total_amount,
                 participants=resolved_participants,
-                custom_shares=payload.custom_shares,
+                custom_shares=effective_custom_shares,
                 contacts=contacts,
                 payer_key=payer_key,
             )
@@ -255,8 +351,7 @@ class AccountingEngine:
         elif len(resolved_participants) > 1 or (
             len(resolved_participants) == 1 and resolved_participants[0] != (None, "Tu")
         ):
-            # Se l'utente ha menzionato solo l'amico ("con Marco"), include anche "Tu"
-            if len(resolved_participants) == 1 and payer_key == (None, "Tu"):
+            if payer_key == (None, "Tu") and (None, "Tu") not in resolved_participants:
                 resolved_participants.insert(0, (None, "Tu"))
             splits = self.calculate_equal_splits(
                 total_amount=total_amount,
@@ -271,32 +366,43 @@ class AccountingEngine:
             description=description,
             payer_id=payer_id,
             payer_name=payer_name,
+            split_mode="CUSTOM" if effective_custom_shares else "EQUAL",
             splits=splits,
             unresolved_participants=unresolved,
         )
 
+
     def calculate_balances(
         self, user_id: str, transactions: list[Transaction]
-    ) -> list[dict[str, str]]:
+    ) -> list[dict[str, Any]]:
         """
-        Calcola il saldo netto aperto (quote PENDING) rispetto a ciascun partecipante:
-        - valore > 0: il contatto ti deve soldi (hai pagato tu la spesa);
-        - valore < 0: devi soldi al contatto (ha anticipato il contatto).
+        Calcola il saldo netto aperto (quote PENDING) rispetto a ciascun partecipante
+        e restituisce l'elenco dettagliato delle singole quote ancora da saldare.
         """
         balances: dict[str, Decimal] = {}
+        pending_by_person: dict[str, list[dict[str, Any]]] = {}
 
         for tx in transactions:
             if not tx.splits:
                 continue
 
             if tx.payer_id == user_id:
-                # Hai pagato tu: ogni quota PENDING non tua è un credito verso quel contatto
                 for split in tx.splits:
                     if split.status == SplitStatus.PENDING and split.effective_participant_name != "Tu":
                         name = split.effective_participant_name
                         balances[name] = balances.get(name, Decimal("0.00")) + split.share_amount
+                        pending_by_person.setdefault(name, []).append(
+                            {
+                                "split_id": split.id,
+                                "transaction_id": tx.id,
+                                "date": tx.date.isoformat(),
+                                "description": tx.description,
+                                "category": tx.category,
+                                "amount": f"{split.share_amount.quantize(TWO_PLACES)}",
+                                "direction": "CREDIT",
+                            }
+                        )
             else:
-                # Ha pagato un contatto: la tua quota PENDING è un debito verso il pagatore
                 payer_display = next(
                     (
                         s.effective_participant_name
@@ -310,12 +416,123 @@ class AccountingEngine:
                         balances[payer_display] = (
                             balances.get(payer_display, Decimal("0.00")) - split.share_amount
                         )
+                        pending_by_person.setdefault(payer_display, []).append(
+                            {
+                                "split_id": split.id,
+                                "transaction_id": tx.id,
+                                "date": tx.date.isoformat(),
+                                "description": tx.description,
+                                "category": tx.category,
+                                "amount": f"{split.share_amount.quantize(TWO_PLACES)}",
+                                "direction": "DEBIT",
+                            }
+                        )
 
-        return [
-            {
-                "participant_name": name,
-                "net_balance": f"{amount.quantize(TWO_PLACES)}",
-            }
-            for name, amount in sorted(balances.items())
-            if amount != Decimal("0.00")
-        ]
+        result: list[dict[str, Any]] = []
+        for name, amount in sorted(balances.items()):
+            if amount == Decimal("0.00"):
+                continue
+            items = sorted(
+                pending_by_person.get(name, []),
+                key=lambda x: x["date"],
+                reverse=True,
+            )
+            result.append(
+                {
+                    "participant_name": name,
+                    "net_balance": f"{amount.quantize(TWO_PLACES)}",
+                    "pending_splits": items,
+                }
+            )
+        return result
+
+    def build_settlement_draft(
+     self,
+     payload: ParsedPayload,
+     contacts: list[Contact],
+     balances: list[dict[str, Any]],
+ ) -> tuple[Optional[SettlementDraft], str]:
+     """
+     Prepara una bozza deterministica per chiudere (totalmente o parzialmente)
+     un saldo aperto con un contatto, pronta per la conferma HITL.
+     """
+     if not balances:
+         return None, "Sei già in pari con tutti: non ci sono saldi aperti da chiudere."
+
+     target_entry: Optional[dict[str, Any]] = None
+     matched_contact: Optional[Contact] = None
+     raw_target = (payload.settlement_target or "").strip()
+
+     if raw_target:
+         matched_contact = self.resolve_contact(raw_target, contacts)
+         candidate_names = [raw_target.lower()]
+         if matched_contact is not None:
+             candidate_names.insert(0, matched_contact.display_name.strip().lower())
+
+         # 1) Match esatto (case-insensitive)
+         for cand in candidate_names:
+             for b in balances:
+                 if str(b["participant_name"]).strip().lower() == cand:
+                     target_entry = b
+                     break
+             if target_entry is not None:
+                 break
+
+         # 2) Match sul primo nome
+         if target_entry is None:
+             cleaned = self._strip_italian_article(raw_target)
+             for b in balances:
+                 b_name = str(b["participant_name"]).strip().lower()
+                 if b_name.startswith(f"{cleaned} "):
+                     target_entry = b
+                     break
+
+         if target_entry is None:
+             display = matched_contact.display_name if matched_contact else raw_target
+             return None, f"Sei già in pari con {display}: non risultano saldi aperti da chiudere."
+     else:
+         # Nessun nome specificato: se c'è un solo saldo aperto lo seleziona subito,
+         # altrimenti propone il primo e lascia scegliere all'utente nella card modale
+         target_entry = balances[0]
+
+     person_name = str(target_entry["participant_name"])
+     if matched_contact is None:
+         matched_contact = self.resolve_contact(person_name, contacts)
+
+     net_bal = Decimal(str(target_entry["net_balance"])).quantize(
+         TWO_PLACES, rounding=ROUND_HALF_UP
+     )
+     abs_bal = abs(net_bal)
+     pending_count = len(target_entry.get("pending_splits") or [])
+
+     note = ""
+     if payload.settlement_amount is not None:
+         proposed = payload.settlement_amount.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+         if proposed > abs_bal:
+             note = (
+                 f"L'importo indicato ({proposed:.2f} €) supera il saldo aperto con {person_name} "
+                 f"({abs_bal:.2f} €): è stato preimpostato il saldo massimo chiudibile."
+             )
+             proposed = abs_bal
+     else:
+         proposed = abs_bal
+
+     draft = SettlementDraft(
+         participant_name=person_name,
+         contact_uuid=matched_contact.uuid if matched_contact else None,
+         current_net_balance=net_bal,
+         proposed_amount=proposed,
+         is_full_settlement=(proposed == abs_bal),
+         pending_splits_count=pending_count,
+     )
+
+     if not note:
+         if not raw_target and len(balances) > 1:
+             note = "Seleziona il contatto e verifica l'importo da saldare prima di confermare."
+         elif draft.is_full_settlement:
+             note = f"Saldo totale di {proposed:.2f} € con {person_name}. Conferma per azzerare il saldo."
+         else:
+             note = f"Saldo parziale di {proposed:.2f} € con {person_name}. Conferma per aggiornare il residuo."
+
+     return draft, note
+

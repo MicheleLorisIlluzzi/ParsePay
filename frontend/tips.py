@@ -1,0 +1,123 @@
+"""Archivio di 100 consigli dinamici mostrati durante l'elaborazione AI."""
+
+LOADING_TIPS: list[str] = [
+    # 1-10: Date e inserimento rapido in linguaggio naturale
+    "Puoi scrivere \"ieri\" o \"l'altro ieri\": ParsePay calcola automaticamente la data esatta.",
+    "Non serve scrivere frasi rigide: \"12,50 di benzina oggi\" basta per creare la bozza completa.",
+    "Puoi usare sia la virgola che il punto per i decimali, ad esempio 14,90 € o 14.90 €.",
+    "Se non indichi la data nella frase, ParsePay imposta automaticamente la data di oggi.",
+    "Premi Invio sulla tastiera dentro la barra principale per avviare subito l'analisi.",
+    "Puoi scrivere l'importo in lettere o cifre: il parser estrae sempre il valore numerico preciso.",
+    "Più la descrizione è chiara (es. \"Pizza con Marco\"), più facile sarà ritrovarla in seguito.",
+    "ParsePay assegna automaticamente la categoria più adatta tra le 10 categorie canoniche.",
+    "Se una spesa non rientra in nessuna categoria standard, viene classificata in \"Altro\".",
+    "Puoi inserire spese di abbonamenti ricorrenti (Spotify, Netflix, palestra) nella categoria Abbonamenti.",
+
+    # 11-20: Spese condivise e quote
+    "Con un resto indivisibile (es. 10 € in 3), il centesimo dispari va in automatico a chi ha pagato.",
+    "Scrivi \"con Marco e Giulia\" e ParsePay include automaticamente anche te nella divisione.",
+    "Puoi indicare quote diverse nella stessa frase: \"30 € di aperitivo: Marco 10 € e il resto io\".",
+    "Ha pagato un amico? Scrivi \"Marco ha pagato 45 € di spesa per me e lui\" per registrare il tuo debito.",
+    "Tutte le ripartizioni usano aritmetica decimale esatta al centesimo, mai stime approssimative.",
+    "La quota di chi ha anticipato i soldi nasce già come Saldata, le altre restano In sospeso.",
+    "Se modifichi il totale nella card di conferma, spunta il ricalcolo automatico per aggiornare le quote.",
+    "La somma delle quote deve sempre coincidere al centesimo con il totale: il backend blocca ogni errore.",
+    "Puoi dividere spese anche con persone non ancora in rubrica come partecipanti occasionali.",
+    "Apri una spesa condivisa nello Storico per segnare come saldata una singola quota con un clic.",
+
+    # 21-30: Controllo Human-in-the-Loop (HITL)
+    "Nessuna spesa viene salvata sul database finché non clicchi Conferma nella card di riepilogo.",
+    "Hai cambiato idea? Cliccando Annulla bozza non viene scritta alcuna riga sul database.",
+    "Nella card di conferma puoi correggere categoria, data, descrizione, pagatore e singole quote.",
+    "Anche per modificare una spesa in linguaggio naturale ti verrà sempre chiesta conferma esplicita.",
+    "Anche l'eliminazione tramite testo richiede una conferma manuale per evitare cancellazioni per sbaglio.",
+    "Se chiedi di modificare una spesa ma ne esistono più di una simili, ParsePay ti fa scegliere quale.",
+    "Il tempo in millisecondi sotto la risposta indica la latenza reale dell'analisi semantica.",
+    "L'AI non esegue mai calcoli matematici: estrae solo i parametri e lascia tutti i conti al backend.",
+    "Se scrivi una richiesta fuori tema (es. ricette o meteo), ParsePay ti ricorda cosa può fare.",
+    "Puoi sempre correggere più spese insieme modificando direttamente le celle nella tabella Storico.",
+
+    # 31-40: Interrogazione storico e ricerche NL
+    "Chiedi \"Quanto ho speso in Ristoranti questo mese?\" per avere subito il totale esatto.",
+    "Puoi filtrare lo storico a parole per categoria, data esatta o intervallo di giorni.",
+    "Quando chiedi un totale su più categorie, ParsePay mostra anche il riepilogo suddiviso per voce.",
+    "Le risposte sullo storico sono generate da template deterministici: i numeri non vengono mai inventati.",
+    "Puoi combinare una ricerca per parola chiave e data, es. \"Mostrami le spese di pizza di dicembre\".",
+    "Nella scheda Storico puoi filtrare rapidamente tutte le transazioni per singola categoria.",
+    "Puoi attivare il filtro per intervallo di date nello Storico per controllare una settimana precisa.",
+    "Le query sullo storico passano solo attraverso parametri autorizzati: nessuna SQL grezza viene eseguita.",
+    "Eliminando una spesa condivisa vengono rimosse in automatico anche tutte le sue quote collegate.",
+    "Dopo aver modificato una cella nella tabella Storico, ricorda di cliccare Salva modifiche tabella.",
+
+    # 41-50: Rubrica UUID e gestione saldi
+    "Ogni contatto in Rubrica ha un identificativo univoco (UUID) che non cambia mai nel tempo.",
+    "Se rinomini un contatto in Rubrica, tutte le sue quote passate mostrano subito il nome aggiornato.",
+    "Puoi impostare un alias breve (es. \"Marco\" per \"Marco Rossi\") per scrivere ancora più veloce.",
+    "Se elimini un contatto dalla Rubrica, le spese storiche conservano comunque il nome salvato all'epoca.",
+    "I tuoi amici non devono registrarsi su ParsePay: la rubrica è completamente locale e privata.",
+    "Nella Home vedi subito quanto ti devono, quanto devi e il tuo saldo netto complessivo.",
+    "Le card verdi in Home indicano un credito a tuo favore; quelle rosse un importo che devi restituire.",
+    "Appena segni una quota come saldata nello Storico, il saldo in Home si aggiorna all'istante.",
+    "Se hai due amici con lo stesso nome di battesimo, assegna un alias distinto per evitare ambiguità.",
+    "Una rubrica ordinata rende il riconoscimento automatico dei partecipanti ancora più preciso.",
+
+    # 51-60: Budget, previsioni e outlier
+    "Imposta un tetto mensile per categoria nella scheda Budget per monitorare il ritmo di spesa.",
+    "ParsePay calcola una proiezione di fine mese basata sul tuo ritmo giornaliero effettivo.",
+    "Una spesa straordinaria (outlier) viene isolata così non falsa la media giornaliera del mese.",
+    "L'indicatore verde significa che sei in linea; arancione segnala un rischio sforamento; rosso un budget superato.",
+    "Un budget scatta in avviso arancione quando superi l'80% della soglia o la stima supera il limite.",
+    "Puoi aggiornare la soglia di un budget in qualsiasi momento salvando lo stesso mese e la stessa categoria.",
+    "Il contatore Outlier isolati mostra quante spese fuori norma sono state separate dal ritmo ordinario.",
+    "Puoi consultare i budget e le proiezioni anche di mesi passati cambiando Mese e Anno.",
+    "Impostare un budget dedicato agli Abbonamenti aiuta a scoprire subito se stai pagando servizi inutilizzati.",
+    "Controlla la scheda Budget a metà mese: è il momento migliore per correggere la rotta prima del 30.",
+
+    # 61-70: Sicurezza, privacy e architettura
+    "ParsePay separa completamente la comprensione del testo (AI) dalla contabilità deterministica.",
+    "Ogni risposta JSON dell'AI viene validata rigorosamente prima di arrivare alla schermata di conferma.",
+    "Se l'AI restituisce un formato impreciso, il parser avvia automaticamente fino a 2 tentativi di riparazione.",
+    "Non inserire mai IBAN, numeri di carta o password nelle descrizioni delle spese.",
+    "In questo prototipo locale tutti i tuoi dati contabili restano salvati nel database sul tuo computer.",
+    "Le chiavi di filtro verso il database passano da una whitelist rigida contro attacchi SQL Injection.",
+    "Il pattern Adapter permette di cambiare modello AI in pochi secondi senza toccare la logica dell'app.",
+    "Ogni importo monetario viene salvato con precisione decimale fissa a due cifre, mai in virgola mobile.",
+    "Le relazioni del database applicano vincoli di integrità referenziale attivi ad ogni operazione.",
+    "La conferma manuale (Human-in-the-Loop) azzera il rischio di errori silenziosi dovuti a frasi ambigue.",
+
+    # 71-80: Buone abitudini di finanza personale
+    "Regola 50/30/20: 50% bisogni essenziali, 30% svago e desideri, 20% risparmio o debiti.",
+    "Annotare una spesa entro 5 minuti da quando paghi riduce quasi a zero le dimenticanze a fine mese.",
+    "Le piccole spese quotidiane (caffè, snack, parcheggi) sommate spesso superano una bolletta mensile.",
+    "Prima di un acquisto impulsivo sopra i 50 €, aspetta 24 ore: spesso la voglia passa da sola.",
+    "Controllare il saldo netto una volta a settimana evita sorprese spiacevoli a fine mese.",
+    "Dividi sempre subito le spese di gruppo: aspettare settimane rende più difficile ricordare chi ha pagato.",
+    "Un fondo di emergenza ideale copre tra i 3 e i 6 mesi di spese essenziali.",
+    "Tracciare le spese non serve a privarsi di tutto, ma a spendere con consapevolezza su ciò che conta.",
+    "Raggruppare gli acquisti alimentari con una lista riduce in media del 15-20% gli sprechi al supermercato.",
+    "Confronta la spesa Ristoranti di questo mese con quella del mese scorso per individuare tendenze nascoste.",
+
+    # 81-90: Gestione abbonamenti e spese ricorrenti
+    "Rivedi l'elenco dei tuoi abbonamenti ogni 3 mesi: spesso paghiamo servizi che non apriamo da settimane.",
+    "Condividere un piano famiglia (musica, streaming, cloud) abbatte il costo annuo fino al 60%.",
+    "Segna nella descrizione il nome del servizio (es. \"Spotify Family\") per filtrarlo in un attimo.",
+    "Gli abbonamenti annuali spesso costano 2 mesi in meno rispetto al pagamento mensile.",
+    "Le prove gratuite dimenticate sono una delle fonti più comuni di addebiti indesiderati.",
+    "Imposta un budget fisso sulla categoria Abbonamenti pari alla somma dei soli servizi che usi davvero.",
+    "Tieni traccia delle bollette in Casa e Bollette per confrontare facilmente i consumi stagionali.",
+    "Se un abbonamento aumenta di prezzo, aggiornare la spesa ti aiuta a vedere subito l'impatto annuale.",
+    "Piccoli abbonamenti da 4,99 € al mese sembrano invisibili, ma pesano quasi 60 € l'anno ciascuno.",
+    "Alternare due piattaforme di streaming mese per mese è un trucco semplice per dimezzare la spesa.",
+
+    # 91-100: Casi d'uso quotidiani e risparmio smart
+    "Quando organizzi una cena o un viaggio, registra le spese man mano così il conto finale è già pronto.",
+    "Usare descrizioni coerenti (es. \"Pranzo\", \"Benzina\", \"Spesa\") rende le ricerche NL fulminee.",
+    "Se paghi una spesa grossa una tantum (es. assicurazione o dentista), l'algoritmo outlier protegge il tuo trend.",
+    "Saldare subito i piccoli debiti con gli amici mantiene i conti puliti e la Home sempre ordinata.",
+    "Pianificare un tetto mensile per lo Svago ti permette di goderti le uscite senza sensi di colpa.",
+    "Fare la spesa a stomaco pieno fa davvero risparmiare: si comprano molti meno prodotti superflui.",
+    "Un piccolo trasferimento automatico verso il risparmio il giorno dello stipendio è più efficace che risparmiare ciò che avanza.",
+    "Puoi provare a scrivere \"Quanto ho speso oggi?\" a fine giornata per fare il punto in 3 secondi.",
+    "Controllare le categorie con più uscite ti mostra subito dove un piccolo taglio fa una grande differenza.",
+    "Meno tempo passi a compilare moduli noiosi, più facile è mantenere l'abitudine di gestire bene i tuoi soldi.",
+]

@@ -2,7 +2,7 @@ from contextlib import asynccontextmanager
 import datetime as dt
 from decimal import Decimal
 import time
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,8 +12,8 @@ from sqlalchemy.orm import Session
 from backend.accounting import AccountingEngine
 from backend.database import get_db, init_db
 from backend.forecast import BudgetForecastItem, ForecastEngine
-from backend.llm_provider import GeminiAdapter
-from backend.models import IntentType, Split, Transaction
+from backend.llm_provider import GeminiAdapter, LLMProviderError
+from backend.models import IntentType, Split, Transaction, Contact
 from backend.nl_parser import FALLBACK_MESSAGE, NLParser, NLParserError
 from backend.query_builder import QueryBuilder
 from backend.repository import DatabaseRepository
@@ -27,6 +27,8 @@ from backend.schemas import (
     NaturalInputRequest,
     NaturalInputResponse,
     SplitRead,
+    SettleBalanceRequest,
+    SettleBalanceResponse,
     TransactionDraft,
     TransactionRead,
     TransactionUpdate,
@@ -84,6 +86,37 @@ class ConfirmTransactionRequest(BaseModel):
 # TransactionController (orchestratore dei flussi UML)
 # ==============================================================================
 
+def _build_user_context(
+    contacts: list[Contact], balances: list[dict[str, Any]]
+) -> str:
+    bal_map = {str(b["participant_name"]): Decimal(str(b["net_balance"])) for b in balances}
+    lines: list[str] = []
+    seen: set[str] = set()
+
+    for c in contacts:
+        seen.add(c.display_name)
+        alias_part = f" (ruolo/nome breve: {c.alias})" if c.alias else ""
+        bal = bal_map.get(c.display_name)
+        if bal is not None and bal > 0:
+            bal_part = f" — saldo aperto: ti deve {bal:.2f} €"
+        elif bal is not None and bal < 0:
+            bal_part = f" — saldo aperto: gli devi {abs(bal):.2f} €"
+        else:
+            bal_part = " — saldo: in pari"
+        lines.append(f"- {c.display_name}{alias_part}{bal_part}")
+
+    for name, bal in bal_map.items():
+        if name not in seen:
+            bal_part = (
+                f"ti deve {bal:.2f} €" if bal > 0 else f"gli devi {abs(bal):.2f} €"
+            )
+            lines.append(f"- {name} (occasionale) — saldo aperto: {bal_part}")
+
+    if not lines:
+        return "Nessun contatto in rubrica e nessun saldo aperto."
+    return "\n".join(lines)
+
+
 class TransactionController:
     """Orchestra NLParser, AccountingEngine, QueryBuilder e DatabaseRepository."""
 
@@ -111,16 +144,21 @@ class TransactionController:
             )
 
         contacts = self.repo.find_contacts_by_user(req.user_id)
+        all_txs = self.repo.find_transactions_by_criteria(user_id=req.user_id)
+        balances = self.accounting.calculate_balances(user_id=req.user_id, transactions=all_txs)
+        user_context = _build_user_context(contacts, balances)
 
         try:
             payload = self.parser.parse(req.text)
-        except NLParserError as exc:
+        except LLMProviderError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        except NLParserError:
             elapsed = int((time.perf_counter() - t0) * 1000)
             return NaturalInputResponse(
                 intent=IntentType.UNSUPPORTED_INTENT,
                 fallback_message=(
                     "Non sono riuscito a interpretare chiaramente la richiesta. "
-                    f"Prova a riformulare con importo e descrizione.\n(Dettaglio: {exc})"
+                    "Prova a indicare almeno importo e descrizione della spesa."
                 ),
                 latency_ms=elapsed,
             )
@@ -129,6 +167,7 @@ class TransactionController:
 
         # 1) Inserimento spesa -> genera SOLO bozza HITL (FR1, FR2)
         if payload.intent == IntentType.INSERT_EXPENSE:
+
             try:
                 draft = self.accounting.build_transaction_draft(
                     payload=payload,
@@ -147,6 +186,21 @@ class TransactionController:
                 latency_ms=elapsed,
             )
 
+        # 1b) Saldo totale o parziale -> genera bozza HITL senza modificare il DB
+        if payload.intent == IntentType.SETTLE_BALANCE:
+            settlement_draft, note = self.accounting.build_settlement_draft(
+                payload=payload,
+                contacts=contacts,
+                balances=balances,
+            )
+            return NaturalInputResponse(
+                intent=IntentType.SETTLE_BALANCE,
+                settlement_draft=settlement_draft,
+                reply_text=note,
+                latency_ms=elapsed,
+            )
+
+        
         # 2) Interrogazione storico -> query ORM whitelisted + template (FR6, FR7)
         if payload.intent == IntentType.QUERY_HISTORY:
             filters = self.query_builder.build_safe_filters(payload, req.user_id, contacts)
@@ -362,10 +416,31 @@ def settle_split(
 def get_balances(
     user_id: str = Query(...),
     db: Session = Depends(get_db),
-) -> list[dict[str, str]]:
+) -> list[dict[str, Any]]:
     repo = DatabaseRepository(db)
     txs = repo.find_transactions_by_criteria(user_id=user_id)
     return AccountingEngine().calculate_balances(user_id=user_id, transactions=txs)
+
+@app.post("/api/balances/settle", response_model=SettleBalanceResponse)
+def settle_balance(
+    req: SettleBalanceRequest,
+    db: Session = Depends(get_db),
+) -> SettleBalanceResponse:
+    repo = DatabaseRepository(db)
+    try:
+        settled_amt, rem_bal, count = repo.settle_balance_for_participant(
+            user_id=req.user_id,
+            participant_name=req.participant_name,
+            amount=req.amount,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return SettleBalanceResponse(
+        participant_name=req.participant_name,
+        settled_amount=settled_amt,
+        remaining_net_balance=rem_bal,
+        settled_splits_count=count,
+    )
 
 
 # --- Rubrica Contatti UUID (FR3) ---

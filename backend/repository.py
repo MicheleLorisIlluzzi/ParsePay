@@ -1,5 +1,5 @@
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Optional
 
 from sqlalchemy import and_, select
@@ -8,7 +8,8 @@ from sqlalchemy.orm import Session, selectinload
 from backend.models import (
     Budget,
     Contact,
-    Split,
+    Split, 
+    SplitStatus,
     Transaction,
     TransactionStatus,
     User,
@@ -266,3 +267,120 @@ class DatabaseRepository:
             conditions.append(Budget.year == year)
         stmt = select(Budget).where(and_(*conditions)).order_by(Budget.category.asc())
         return list(self.db.execute(stmt).scalars().all())
+
+    def settle_balance_for_participant(
+     self,
+     user_id: str,
+     participant_name: str,
+     amount: Decimal,
+ ) -> tuple[Decimal, Decimal, int]:
+     """
+     Salda totalmente o parzialmente il saldo aperto con un partecipante
+     chiudendo le quote PENDING in ordine cronologico (FIFO).
+     In caso di saldo parziale divide deterministicamente la quota interessata
+     in una parte SETTLED e una parte PENDING residua, preservando
+     l'invariante contabile (somma quote == totale transazione) senza alterare i budget.
+     """
+     two_places = Decimal("0.01")
+
+     def to_cents(val: Decimal) -> int:
+         return int((val * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+     def from_cents(cents: int) -> Decimal:
+         return (Decimal(cents) / Decimal(100)).quantize(two_places)
+
+     target_norm = participant_name.strip().lower()
+     txs = sorted(
+         self.find_transactions_by_criteria(user_id=user_id),
+         key=lambda t: (t.date, t.id),
+     )
+
+     credit_splits: list[tuple[Transaction, Split]] = []
+     debit_splits: list[tuple[Transaction, Split]] = []
+
+     for tx in txs:
+         if not tx.splits:
+             continue
+         if tx.payer_id == user_id:
+             for sp in tx.splits:
+                 if (
+                     sp.status == SplitStatus.PENDING
+                     and sp.effective_participant_name.strip().lower() == target_norm
+                 ):
+                     credit_splits.append((tx, sp))
+         else:
+             payer_display = next(
+                 (
+                     s.effective_participant_name
+                     for s in tx.splits
+                     if s.contact_uuid == tx.payer_id
+                 ),
+                 "Contatto",
+             )
+             if payer_display.strip().lower() == target_norm:
+                 for sp in tx.splits:
+                     if (
+                         sp.status == SplitStatus.PENDING
+                         and sp.contact_uuid is None
+                         and sp.participant_name == "Tu"
+                     ):
+                         debit_splits.append((tx, sp))
+
+     credit_cents = sum(to_cents(sp.share_amount) for _, sp in credit_splits)
+     debit_cents = sum(to_cents(sp.share_amount) for _, sp in debit_splits)
+     net_cents = credit_cents - debit_cents
+
+     if net_cents == 0:
+         raise ValueError(f"Non risultano saldi aperti con {participant_name}.")
+
+     amount_cents = to_cents(amount)
+     if amount_cents <= 0:
+         raise ValueError("L'importo da saldare deve essere maggiore di zero.")
+     if amount_cents > abs(net_cents):
+         raise ValueError(
+             f"L'importo ({from_cents(amount_cents)} €) supera il saldo aperto "
+             f"con {participant_name} ({from_cents(abs(net_cents))} €)."
+         )
+
+     if net_cents > 0:
+         opposite_splits = debit_splits
+         primary_splits = credit_splits
+         target_primary_cents = debit_cents + amount_cents
+         new_net_cents = net_cents - amount_cents
+     else:
+         opposite_splits = credit_splits
+         primary_splits = debit_splits
+         target_primary_cents = credit_cents + amount_cents
+         new_net_cents = net_cents + amount_cents
+
+     settled_count = 0
+     for _, sp in opposite_splits:
+         sp.status = SplitStatus.SETTLED
+         settled_count += 1
+
+     remaining_to_settle = target_primary_cents
+     for tx, sp in primary_splits:
+         if remaining_to_settle <= 0:
+             break
+         sp_cents = to_cents(sp.share_amount)
+         if sp_cents <= remaining_to_settle:
+             sp.status = SplitStatus.SETTLED
+             remaining_to_settle -= sp_cents
+             settled_count += 1
+         else:
+             leftover_cents = sp_cents - remaining_to_settle
+             sp.share_amount = from_cents(leftover_cents)
+             settled_part = Split(
+                 transaction_id=tx.id,
+                 contact_uuid=sp.contact_uuid,
+                 participant_name=sp.participant_name,
+                 share_amount=from_cents(remaining_to_settle),
+                 status=SplitStatus.SETTLED,
+             )
+             self.db.add(settled_part)
+             remaining_to_settle = 0
+             settled_count += 1
+
+     self.db.commit()
+     return from_cents(amount_cents), from_cents(new_net_cents), settled_count
+

@@ -1,41 +1,51 @@
-from datetime import date
+import datetime as dt
 import json
-from typing import Optional
+from typing import Any, Optional
 
 from pydantic import ValidationError
 
 from backend.llm_provider import ILLMProvider
-from backend.models import IntentType
 from backend.schemas import DEFAULT_CATEGORIES, ParsedPayload
 
 
-FALLBACK_MESSAGE = (
-    "Mi dispiace, posso aiutarti solo con la gestione delle tue finanze su ParsePay.\n"
+class NLParserError(Exception):
+    """Sollevata quando l'output dell'LLM resta invalido anche dopo i tentativi di retry."""
+
+
+FALLBACK_MESSAGE: str = (
+    "Mi dispiace, posso aiutarti solo con la gestione delle tue finanze su ParsePay. "
     "Ecco cosa puoi chiedermi:\n"
     "• Registrare una spesa personale o condivisa (es. \"Ho pagato 30€ di pizza con Marco\")\n"
+    "• Saldare un debito o un credito (es. \"Marco mi ha ridato 10€\" o \"Ho saldato con Davide\")\n"
     "• Interrogare lo storico spese (es. \"Quanto ho speso in Ristoranti questo mese?\")\n"
     "• Modificare o eliminare una spesa esistente (es. \"Cambia la pizza di ieri a 28€\")"
 )
 
 
-class NLParserError(Exception):
-    """Eccezione sollevata quando NLParser non riesce a ottenere un payload valido dopo i retry."""
-    pass
-
-
-# Schema JSON OpenAPI compatibile con Gemini Structured Outputs.
-# Manteniamo tipi primitivi (NUMBER/STRING) lato API e affidiamo la conversione
-# rigorosa in Decimal e date a Pydantic v2 in validate_with_pydantic (NFR4).
-PARSED_PAYLOAD_API_SCHEMA: dict = {
+PARSED_PAYLOAD_API_SCHEMA: dict[str, Any] = {
     "type": "OBJECT",
     "properties": {
         "intent": {
             "type": "STRING",
-            "enum": [intent.value for intent in IntentType],
+            "enum": [
+                "INSERT_EXPENSE",
+                "SETTLE_BALANCE",
+                "QUERY_HISTORY",
+                "UPDATE_TRANSACTION",
+                "DELETE_TRANSACTION",
+                "UNSUPPORTED_INTENT",
+            ],
         },
         "total_amount": {"type": "NUMBER", "nullable": True},
+        "share_per_person": {"type": "NUMBER", "nullable": True},
         "date": {"type": "STRING", "nullable": True},
-        "category": {"type": "STRING", "nullable": True},
+        "date_from": {"type": "STRING", "nullable": True},
+        "date_to": {"type": "STRING", "nullable": True},
+        "category": {
+            "type": "STRING",
+            "enum": DEFAULT_CATEGORIES,
+            "nullable": True,
+        },
         "description": {"type": "STRING", "nullable": True},
         "payer_name": {"type": "STRING", "nullable": True},
         "participants": {
@@ -53,117 +63,110 @@ PARSED_PAYLOAD_API_SCHEMA: dict = {
                 "required": ["participant_name", "amount"],
             },
         },
-        "date_from": {"type": "STRING", "nullable": True},
-        "date_to": {"type": "STRING", "nullable": True},
         "target_description": {"type": "STRING", "nullable": True},
         "new_amount": {"type": "NUMBER", "nullable": True},
-        "new_category": {"type": "STRING", "nullable": True},
+        "new_category": {
+            "type": "STRING",
+            "enum": DEFAULT_CATEGORIES,
+            "nullable": True,
+        },
+        "settlement_target": {"type": "STRING", "nullable": True},
+        "settlement_amount": {"type": "NUMBER", "nullable": True},
     },
-    "required": ["intent", "participants", "custom_shares"],
+    "required": ["intent"],
 }
 
 
 class NLParser:
     """
-    Semantic parser e intent router (NFR3, NFR4).
-    Traduce testo libero italiano in un ParsedPayload validato con Pydantic v2.
+    Semantic Parser isolato (FR1, FR9, NFR1, NFR4).
+    Converte frasi in italiano in ParsedPayload validato con ciclo di retry.
     """
 
     def __init__(self, provider: ILLMProvider, max_retries: int = 2) -> None:
         self.provider = provider
         self.max_retries = max_retries
-        self._schema_str = json.dumps(PARSED_PAYLOAD_API_SCHEMA)
+        self._schema_str = json.dumps(PARSED_PAYLOAD_API_SCHEMA, ensure_ascii=False)
 
     def _build_prompt(
         self,
-        text: str,
-        reference_date: date,
-        previous_error: Optional[str] = None,
+        user_text: str,
+        reference_date: dt.date,
+        user_context: Optional[str] = None,
+        retry_error: Optional[str] = None,
     ) -> str:
-        categories_list = ", ".join(DEFAULT_CATEGORIES)
+        categories_str = ", ".join(DEFAULT_CATEGORIES)
+        context_block = (
+            f"\nRUBRICA E SALDI APERTI DELL'UTENTE (solo nomi, ruoli e saldi netti):\n{user_context}\n"
+            if user_context
+            else ""
+        )
+        retry_block = (
+            f"\nErrore di validazione rilevato nel tentativo precedente (correggi il JSON):\n{retry_error}\n"
+            if retry_error
+            else ""
+        )
 
-        base_prompt = f"""Sei il parser semantico di ParsePay, un'app di finanza personale.
-Il tuo UNICO compito è classificare l'intento dell'utente ed estrarre i parametri della frase in JSON valido.
-NON eseguire calcoli di ripartizione, NON inventare dati non presenti e NON rispondere in modo conversazionale.
 
-Data odierna di riferimento: {reference_date.isoformat()}
-Categorie canoniche ammesse (scegli SEMPRE una di queste): {categories_list}
+        return (
+            "Sei il Semantic Parser di ParsePay, un'app italiana di finanza personale.\n"
+            "Il tuo unico compito è interpretare la frase dell'utente e restituire un JSON conforme allo schema.\n"
+            "Non eseguire calcoli aritmetici complessi e non inventare dati assenti.\n\n"
+            f"DATA ODIERNA DI RIFERIMENTO: {reference_date.isoformat()}\n"
+            f"CATEGORIE CANONICHE AMMESSE: {categories_str}\n"
+            f"{context_block}\n"
+            "INTENTI SUPPORTATI:\n"
+            "- INSERT_EXPENSE: registra una nuova spesa (personale o condivisa) oppure un nuovo debito/credito legato a una spesa.\n"
+            "- SETTLE_BALANCE: chiusura totale o parziale di un debito/credito già aperto (es. restituzione soldi, 'ho saldato', 'mi ha ridato 5 €', 'ho dato 10 € a X per scalare il debito').\n"
+            "- QUERY_HISTORY: interrogazione dello storico spese (totali, elenchi per categoria, parola chiave o periodo).\n"
+            "- UPDATE_TRANSACTION: modifica di una spesa già esistente.\n"
+            "- DELETE_TRANSACTION: eliminazione di una spesa già esistente.\n"
+            "- UNSUPPORTED_INTENT: qualsiasi richiesta estranea alla gestione delle spese.\n\n"
+            "PRINCIPI DI ESTRAZIONE:\n"
+            "1. Rubrica e gruppi: usa sempre i nomi esatti dalla rubrica quando riconosci una persona, un nome breve/ruolo o un gruppo (es. 'coinquilini', 'fratello'). Usa 'Tu' per indicare l'utente.\n"
+            "2. Spese (INSERT_EXPENSE): 'payer_name' è chi ha pagato ('Tu' se non specificato). In 'participants' elenca tutti i coinvolti ([] se personale). "
+            "Lascia 'custom_shares' vuoto se la spesa è personale o divisa in parti uguali; compilalo quando le quote non sono paritarie (inclusi debiti/crediti diretti verso una persona o quote esplicite per singoli/gruppi). "
+            "Se l'utente indica una quota pro-capite ('a testa' / 'ciascuno'), compilala in 'share_per_person' (lasciando 'total_amount' null se non menzionato).\n"
+            "3. Saldi (SETTLE_BALANCE): indica in 'settlement_target' il nome esatto del contatto (sfruttando i saldi aperti se l'utente non fa il nome ma il debito/credito è univoco). "
+            "Lascia 'settlement_amount' null per saldare tutto, oppure inserisci l'importo numerico positivo per un saldo parziale.\n"
+            "4. Date, ricerche e modifiche: risolvi date relative ('oggi', 'ieri', 'questo mese', 'settimana scorsa') in YYYY-MM-DD rispetto alla data odierna. "
+            "Per QUERY_HISTORY usa 'category', 'date_from', 'date_to' e 'target_description' (parola chiave opzionale). "
+            "Per UPDATE_TRANSACTION/DELETE_TRANSACTION usa 'target_description' (più 'new_amount' e/o 'new_category' in caso di modifica).\n"
+            f"{retry_block}\n"
+            f"FRASE DELL'UTENTE:\n{user_text}"
+        )
 
-Regole per l'intento (campo "intent"):
-1. INSERT_EXPENSE: l'utente vuole registrare una spesa personale o condivisa.
-   - "total_amount": importo totale numerico positivo (es. 25.50).
-   - "date": data in formato YYYY-MM-DD (risolvi "oggi", "ieri", "l'altro ieri" rispetto a {reference_date.isoformat()}; se non specificata usa null).
-   - "category": scegli la categoria più adatta tra quelle canoniche sopra.
-   - "description": breve descrizione pulita (es. "Pizza con Marco", "Spesa supermercato").
-   - "payer_name": usa "Tu" se ha pagato l'utente o non è specificato; altrimenti il nome di chi ha anticipato (es. "Marco").
-   - "participants": lista vuota [] se la spesa è solo personale; se è condivisa inserisci tutti i partecipanti inclusi nella divisione usando "Tu" per l'utente (es. "Ho pagato 30€ di pizza con Marco" -> ["Tu", "Marco"]).
-   - "custom_shares": lista vuota [] se la divisione è paritaria o personale; compilala SOLO se l'utente specifica importi diversi per singole persone (es. "Marco 10€ e io 20€").
-
-2. QUERY_HISTORY: l'utente chiede informazioni sulle proprie spese passate (es. "Quanto ho speso in Ristoranti questo mese?", "Mostrami le spese di ieri").
-   - Compila eventuali filtri estratti: "category", "date_from", "date_to" (in formato YYYY-MM-DD), "target_description", "payer_name".
-
-3. UPDATE_TRANSACTION: l'utente vuole modificare una spesa già salvata (es. "Cambia la pizza di ieri a 28€").
-   - Compila "target_description" (parola chiave per trovare la spesa), eventuale "date" o "category" della spesa originale, e i nuovi valori in "new_amount" e/o "new_category".
-
-4. DELETE_TRANSACTION: l'utente vuole eliminare una spesa già salvata (es. "Elimina la spesa del cinema di ieri").
-   - Compila "target_description", eventuale "date" e/o "category" per individuare la spesa.
-
-5. UNSUPPORTED_INTENT: qualsiasi richiesta fuori dominio (meteo, ricette, traduzioni, programmazione, investimenti in borsa, chiacchiere generiche).
-   - Restituisci "intent": "UNSUPPORTED_INTENT" e lascia null/vuoti tutti gli altri campi.
-
-Frase utente:
-\"\"\"{text}\"\"\"
-"""
-
-        if previous_error:
-            base_prompt += (
-                "\nATTENZIONE - Il tentativo precedente ha prodotto un JSON non valido per lo schema Pydantic.\n"
-                f"Errore di validazione rilevato:\n{previous_error}\n"
-                "Correggi il JSON rispettando rigorosamente tutti i tipi (date YYYY-MM-DD, importi > 0)."
-            )
-
-        return base_prompt
-
-    def validate_with_pydantic(self, raw_json: str) -> ParsedPayload:
-        """
-        Valida a runtime il JSON grezzo restituito dall'LLM tramite Pydantic v2 (NFR4).
-        """
-        cleaned = raw_json.strip()
-        if cleaned.startswith("```"):
-            # Difesa nel caso un provider racchiuda comunque il JSON in blocchi Markdown
-            lines = cleaned.splitlines()
-            cleaned = "\n".join(lines[1:-1]).strip()
-
-        payload = ParsedPayload.model_validate_json(cleaned)
-
-        if not payload.validate_schema():
-            raise ValueError(
-                "Payload semanticamente incompleto: per INSERT_EXPENSE è obbligatorio total_amount > 0."
-            )
-
-        return payload
-
-    def parse(self, text: str, reference_date: Optional[date] = None) -> ParsedPayload:
-        """
-        Esegue il parsing con ciclo di retry/riparazione fino a max_retries (NFR4).
-        """
-        ref_date = reference_date or date.today()
+    def parse(
+        self,
+        user_text: str,
+        reference_date: Optional[dt.date] = None,
+        user_context: Optional[str] = None,
+    ) -> ParsedPayload:
+        ref_date = reference_date or dt.date.today()
         last_error: Optional[str] = None
 
-        for _attempt in range(self.max_retries + 1):
+        for _ in range(self.max_retries + 1):
             prompt = self._build_prompt(
-                text=text,
+                user_text=user_text,
                 reference_date=ref_date,
-                previous_error=last_error,
+                user_context=user_context,
+                retry_error=last_error,
             )
-            raw_json = self.provider.generate_structured_json(prompt, self._schema_str)
-
+            raw_json = self.provider.generate_structured_json(
+                prompt=prompt,
+                schema=self._schema_str,
+            )
             try:
-                return self.validate_with_pydantic(raw_json)
-            except (ValidationError, ValueError) as exc:
+                data = json.loads(raw_json)
+                payload = ParsedPayload.model_validate(data)
+                if not payload.validate_schema():
+                    raise ValueError(
+                        "Per INSERT_EXPENSE è necessario un importo totale o una quota pro-capite positiva."
+                    )
+                return payload
+            except (json.JSONDecodeError, ValidationError, ValueError) as exc:
                 last_error = str(exc)
 
         raise NLParserError(
-            f"Impossibile estrarre un payload valido dopo {self.max_retries + 1} tentativi. "
-            f"Ultimo errore: {last_error}"
+            f"Impossibile validare l'output LLM dopo {self.max_retries + 1} tentativi: {last_error}"
         )

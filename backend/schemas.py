@@ -1,6 +1,6 @@
 import datetime as dt
 from decimal import Decimal
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
@@ -38,6 +38,7 @@ class ParsedPayload(BaseModel):
     """
     intent: IntentType
     total_amount: Optional[Decimal] = Field(default=None, gt=Decimal("0"))
+    share_per_person: Optional[Decimal] = Field(default=None, gt=0)
     date: Optional[dt.date] = None
     category: Optional[str] = None
     description: Optional[str] = None
@@ -49,6 +50,8 @@ class ParsedPayload(BaseModel):
     date_from: Optional[dt.date] = None
     date_to: Optional[dt.date] = None
     target_description: Optional[str] = None
+    settlement_target: Optional[str] = None
+    settlement_amount: Optional[Decimal] = Field(default=None, gt=0)
     new_amount: Optional[Decimal] = Field(default=None, gt=Decimal("0"))
     new_category: Optional[str] = None
 
@@ -75,12 +78,11 @@ class ParsedPayload(BaseModel):
         return [p.strip() for p in v if p and p.strip()]
 
     def validate_schema(self) -> bool:
-        """
-        Verifica la coerenza semantica del payload rispetto all'intento estratto.
-        """
         if self.intent == IntentType.INSERT_EXPENSE:
-            return self.total_amount is not None and self.total_amount > Decimal("0")
-        return True
+            has_total = self.total_amount is not None and self.total_amount > 0
+            has_per_person = self.share_per_person is not None and self.share_per_person > 0
+            return has_total or has_per_person
+        return True 
 
 
 # ==============================================================================
@@ -151,6 +153,7 @@ class TransactionDraft(BaseModel):
     description: str = Field(..., min_length=1, max_length=255)
     payer_id: str
     payer_name: str
+    split_mode: Literal["EQUAL", "CUSTOM"] = "EQUAL"
     splits: list[SplitBase] = Field(default_factory=list)
     unresolved_participants: list[str] = Field(default_factory=list)
 
@@ -204,7 +207,29 @@ class NaturalInputResponse(BaseModel):
     intent: IntentType
     draft: Optional[TransactionDraft] = None
     reply_text: Optional[str] = None
+    settlement_draft: Optional[SettlementDraft] = None
     matched_transactions: list[TransactionRead] = Field(default_factory=list)
     proposed_update: Optional[TransactionUpdate] = None
     fallback_message: Optional[str] = None
     latency_ms: int = 0
+
+class SettlementDraft(BaseModel):
+    participant_name: str
+    contact_uuid: Optional[str] = None
+    current_net_balance: Decimal
+    proposed_amount: Decimal = Field(..., gt=0)
+    is_full_settlement: bool = True
+    pending_splits_count: int = 0
+
+
+class SettleBalanceRequest(BaseModel):
+    user_id: str
+    participant_name: str = Field(..., min_length=1, max_length=120)
+    amount: Decimal = Field(..., gt=0)
+
+
+class SettleBalanceResponse(BaseModel):
+    participant_name: str
+    settled_amount: Decimal
+    remaining_net_balance: Decimal
+    settled_splits_count: int
