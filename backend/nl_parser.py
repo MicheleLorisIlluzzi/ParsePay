@@ -97,7 +97,7 @@ class NLParser:
     ) -> str:
         categories_str = ", ".join(DEFAULT_CATEGORIES)
         context_block = (
-            f"\nRUBRICA E SALDI APERTI DELL'UTENTE (solo nomi, ruoli e saldi netti):\n{user_context}\n"
+            f"\nCONTESTO UTENTE (UNICA FONTE AMMESSA PER CONTATTI E SALDI):\n{user_context}\n"
             if user_context
             else ""
         )
@@ -107,34 +107,41 @@ class NLParser:
             else ""
         )
 
-
         return (
             "Sei il Semantic Parser di ParsePay, un'app italiana di finanza personale.\n"
-            "Il tuo unico compito è interpretare la frase dell'utente e restituire un JSON conforme allo schema.\n"
-            "Non eseguire calcoli aritmetici complessi e non inventare dati assenti.\n\n"
+            "Interpreta la frase dell'utente e restituisci esclusivamente un JSON conforme allo schema.\n"
+            "Non eseguire calcoli complessi e NON inventare MAI importi o nomi di persona assenti sia dalla frase sia dalla rubrica.\n\n"
             f"DATA ODIERNA DI RIFERIMENTO: {reference_date.isoformat()}\n"
-            f"CATEGORIE CANONICHE AMMESSE: {categories_str}\n"
-            f"{context_block}\n"
+            f"CATEGORIE CANONICHE AMMESSE: {categories_str}\n\n"
             "INTENTI SUPPORTATI:\n"
-            "- INSERT_EXPENSE: registra una nuova spesa (personale o condivisa) oppure un nuovo debito/credito legato a una spesa.\n"
-            "- SETTLE_BALANCE: chiusura totale o parziale di un debito/credito già aperto (es. restituzione soldi, 'ho saldato', 'mi ha ridato 5 €', 'ho dato 10 € a X per scalare il debito').\n"
-            "- QUERY_HISTORY: interrogazione dello storico spese (totali, elenchi per categoria, parola chiave o periodo).\n"
-            "- UPDATE_TRANSACTION: modifica di una spesa già esistente.\n"
-            "- DELETE_TRANSACTION: eliminazione di una spesa già esistente.\n"
-            "- UNSUPPORTED_INTENT: qualsiasi richiesta estranea alla gestione delle spese.\n\n"
+            "- INSERT_EXPENSE: nuova spesa (personale o condivisa) o nuovo debito/credito legato a una spesa.\n"
+            "- SETTLE_BALANCE: chiusura totale o parziale di un debito/credito già aperto.\n"
+            "- QUERY_HISTORY: interrogazione dello storico spese.\n"
+            "- UPDATE_TRANSACTION: modifica di una spesa esistente.\n"
+            "- DELETE_TRANSACTION: eliminazione di una spesa esistente.\n"
+            "- UNSUPPORTED_INTENT: richieste estranee alla gestione delle spese.\n\n"
             "PRINCIPI DI ESTRAZIONE:\n"
-            "1. Rubrica e gruppi: usa sempre i nomi esatti dalla rubrica quando riconosci una persona, un nome breve/ruolo o un gruppo (es. 'coinquilini', 'fratello'). Usa 'Tu' per indicare l'utente.\n"
+            "1. Grounding rigoroso sulla rubrica:\n"
+            "   - Usa 'Tu' per indicare l'utente.\n"
+            "   - OGNI nome di contatto inserito in 'participants', 'payer_name', 'custom_shares' o 'settlement_target' DEVE essere copiato letteralmente dalla RUBRICA CONTATTI qui sotto oppure citato esplicitamente dall'utente nella frase. È VIETATO inventare nomi di fantasia.\n"
+            "   - Termini PLURALI o COLLETTIVI (categorie sociali, gruppi, relazioni di parentela o ruoli condivisi): "
+            "scorri l'intera RUBRICA CONTATTI guardando il campo 'soprannome/ruolo' e usa la tua comprensione semantica dell'italiano per espandere il termine usando ESCLUSIVAMENTE i nomi esatti dei contatti compatibili in rubrica. "
+            "In caso di dubbio sull'ampiezza di un termine collettivo, preferisci includere tutti i profili semanticamente compatibili. Se nessun contatto corrisponde, lascia la parola usata dall'utente senza inventare nomi.\n"
+            "   - Nomi propri o ruoli al SINGOLARE: indicano UNA sola persona — non espandere MAI su più contatti. Se il contesto non disambigua tra omonimi, restituisci un solo elemento.\n"
             "2. Spese (INSERT_EXPENSE): 'payer_name' è chi ha pagato ('Tu' se non specificato). In 'participants' elenca tutti i coinvolti ([] se personale). "
-            "Lascia 'custom_shares' vuoto se la spesa è personale o divisa in parti uguali; compilalo quando le quote non sono paritarie (inclusi debiti/crediti diretti verso una persona o quote esplicite per singoli/gruppi). "
-            "Se l'utente indica una quota pro-capite ('a testa' / 'ciascuno'), compilala in 'share_per_person' (lasciando 'total_amount' null se non menzionato).\n"
-            "3. Saldi (SETTLE_BALANCE): indica in 'settlement_target' il nome esatto del contatto (sfruttando i saldi aperti se l'utente non fa il nome ma il debito/credito è univoco). "
+            "Lascia 'custom_shares' vuoto per spese personali o paritarie; compilalo per quote non paritarie o debiti/crediti diretti. "
+            "Se viene indicata una quota pro-capite ('a testa' / 'ciascuno'), compilala in 'share_per_person' (lasciando 'total_amount' null se non menzionato).\n"
+            "3. Saldi (SETTLE_BALANCE): indica in 'settlement_target' il nome esatto del contatto (sfruttando i SALDI APERTI se l'utente non fa il nome ma il saldo è univoco). "
             "Lascia 'settlement_amount' null per saldare tutto, oppure inserisci l'importo numerico positivo per un saldo parziale.\n"
-            "4. Date, ricerche e modifiche: risolvi date relative ('oggi', 'ieri', 'questo mese', 'settimana scorsa') in YYYY-MM-DD rispetto alla data odierna. "
-            "Per QUERY_HISTORY usa 'category', 'date_from', 'date_to' e 'target_description' (parola chiave opzionale). "
-            "Per UPDATE_TRANSACTION/DELETE_TRANSACTION usa 'target_description' (più 'new_amount' e/o 'new_category' in caso di modifica).\n"
+            "4. Date, ricerche e modifiche: risolvi date relative in YYYY-MM-DD rispetto alla data odierna. "
+            "Per QUERY_HISTORY usa 'category', 'date_from', 'date_to' e 'target_description'. "
+            "Per UPDATE_TRANSACTION/DELETE_TRANSACTION usa 'target_description' (più 'new_amount' e/o 'new_category').\n"
+            f"{context_block}"
             f"{retry_block}\n"
             f"FRASE DELL'UTENTE:\n{user_text}"
         )
+
+
 
     def parse(
         self,
@@ -156,6 +163,10 @@ class NLParser:
                 prompt=prompt,
                 schema=self._schema_str,
             )
+            print("\n=== CONTESTO INVIATO A GEMINI ===", flush=True)
+            print(user_context, flush=True)
+            print("=== RAW JSON DA GEMINI ===", flush=True)
+            print(raw_json, flush=True)
             try:
                 data = json.loads(raw_json)
                 payload = ParsedPayload.model_validate(data)

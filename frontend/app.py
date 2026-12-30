@@ -1,4 +1,5 @@
 import datetime as dt
+import altair as alt
 from decimal import Decimal, ROUND_HALF_UP
 import hashlib
 import inspect
@@ -458,6 +459,106 @@ div[data-testid="stFormSubmitButton"] button[kind="primary"]:hover {
     background: rgba(245, 158, 11, 0.14);
     border: 1px solid rgba(245, 158, 11, 0.4);
 }
+/* Fascia discreta alert budget in Home (a tutta larghezza con badge indivisibili) */
+.pp-budget-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 10px;
+    padding: 0.7rem 1rem;
+    border-radius: 12px;
+    background: #111827;
+    border: 1px solid #1F2937;
+    margin-top: 0.25rem;
+}
+.pp-budget-strip-exceeded {
+    border-left: 4px solid #F43F5E;
+    background: linear-gradient(90deg, rgba(244, 63, 94, 0.10), rgba(17, 24, 39, 0.96));
+}
+.pp-budget-strip-warning {
+    border-left: 4px solid #F59E0B;
+    background: linear-gradient(90deg, rgba(245, 158, 11, 0.10), rgba(17, 24, 39, 0.96));
+}
+.pp-budget-strip-title {
+    font-size: 0.82rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: #CBD5E1;
+    margin-right: 4px;
+    white-space: nowrap;
+}
+.pp-alert-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0.24rem 0.65rem;
+    border-radius: 999px;
+    font-size: 0.86rem;
+    line-height: 1.3;
+    white-space: nowrap;
+}
+.pp-alert-chip-ex {
+    background: rgba(244, 63, 94, 0.14);
+    border: 1px solid rgba(244, 63, 94, 0.38);
+    color: #FFE4E6;
+}
+.pp-alert-chip-wn {
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.38);
+    color: #FEF3C7;
+}
+.pp-alert-pct {
+    color: #CBD5E1;
+    font-weight: 600;
+}
+
+/* Card contatti compatte in Rubrica */
+[class*="st-key-contact_card_"] [data-testid="stExpander"] details {
+    background: #111827 !important;
+    border: 1px solid #1F2937 !important;
+    border-radius: 12px !important;
+    margin-bottom: 0.45rem !important;
+    transition: border-color 0.15s ease !important;
+}
+[class*="st-key-contact_card_"] [data-testid="stExpander"] details:hover {
+    border-color: #334155 !important;
+}
+[class*="st-key-contact_card_"] [data-testid="stExpander"] summary {
+    padding: 0.6rem 0.95rem !important;
+    cursor: pointer !important;
+}
+[class*="st-key-contact_card_"] [data-testid="stExpander"] summary p {
+    font-size: 0.96rem !important;
+    margin: 0 !important;
+}
+/* Metriche compatte dentro le card Budget a 2 colonne */
+.pp-budget-metrics {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    margin-top: 0.55rem;
+}
+.pp-budget-metric {
+    background: rgba(15, 23, 42, 0.65);
+    border: 1px solid #1E293B;
+    border-radius: 10px;
+    padding: 0.45rem 0.6rem;
+}
+.pp-budget-metric-label {
+    font-size: 0.74rem;
+    color: #94A3B8;
+    margin-bottom: 2px;
+}
+.pp-budget-metric-val {
+    font-size: 0.96rem;
+    font-weight: 700;
+    color: #F8FAFC;
+}
+.pp-budget-metric-sub {
+    font-size: 0.74rem;
+    color: #94A3B8;
+}
 </style>
 """
 st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
@@ -587,7 +688,8 @@ def open_insert_confirm_modal(
         return contact_labels.get(val, "Contatto")
 
     payer_options: list[str] = ["__SELF__"] + [c["uuid"] for c in contacts_list]
-    draft_splits: list[dict[str, Any]] = draft.get("splits") or []
+    initial_splits: list[dict[str, Any]] = draft.get("splits") or []
+    ambiguous_names: list[str] = draft.get("ambiguous_participants") or []
 
     ready_key = f"dlg_ready_{req_seq}"
     desc_key = f"hitl_desc_{req_seq}"
@@ -596,6 +698,8 @@ def open_insert_confirm_modal(
     date_key = f"hitl_date_{req_seq}"
     payer_key = f"hitl_payer_{req_seq}"
     mode_key = f"hitl_mode_{req_seq}"
+    rows_key = f"hitl_rows_{req_seq}"
+    next_rid_key = f"hitl_next_rid_{req_seq}"
 
     if not st.session_state.get(ready_key):
         st.session_state[desc_key] = draft["description"]
@@ -608,32 +712,51 @@ def open_insert_confirm_modal(
             draft["payer_id"] if draft["payer_id"] in contact_by_uuid else "__SELF__"
         )
         st.session_state[mode_key] = draft.get("split_mode", "EQUAL")
-        for idx, s in enumerate(draft_splits):
+
+        rows_init: list[dict[str, Any]] = []
+        for idx, s in enumerate(initial_splits):
+            is_self = s["contact_uuid"] is None and s["participant_name"] == "Tu"
+            rows_init.append(
+                {
+                    "rid": idx,
+                    "is_self": is_self,
+                    "init_uuid": s["contact_uuid"],
+                    "init_name": s["participant_name"],
+                }
+            )
             st.session_state[f"hitl_s_{req_seq}_{idx}"] = float(s["share_amount"])
+            if not is_self:
+                if s["contact_uuid"] in contact_by_uuid:
+                    st.session_state[f"hitl_psel_{req_seq}_{idx}"] = s["contact_uuid"]
+                else:
+                    st.session_state[f"hitl_psel_{req_seq}_{idx}"] = f"__OCC__:{s['participant_name']}"
+        st.session_state[rows_key] = rows_init
+        st.session_state[next_rid_key] = len(rows_init)
         st.session_state[ready_key] = True
 
     if st.session_state.get(payer_key) not in payer_options:
         st.session_state[payer_key] = "__SELF__"
 
-    def _current_split_identities() -> list[dict[str, Any]]:
+    def _current_split_identities(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         identities: list[dict[str, Any]] = []
-        for idx, s in enumerate(draft_splits):
-            is_self_row = s["contact_uuid"] is None and s["participant_name"] == "Tu"
-            if is_self_row:
+        for row in rows:
+            rid = row["rid"]
+            if row["is_self"]:
                 identities.append({"contact_uuid": None, "participant_name": "Tu"})
                 continue
-            sel = st.session_state.get(f"hitl_psel_{req_seq}_{idx}")
+            sel = st.session_state.get(f"hitl_psel_{req_seq}_{rid}")
             if sel in contact_by_uuid:
                 c = contact_by_uuid[sel]
                 identities.append({"contact_uuid": c["uuid"], "participant_name": c["display_name"]})
             elif isinstance(sel, str) and sel.startswith("__OCC__:"):
                 identities.append({"contact_uuid": None, "participant_name": sel[len("__OCC__:"):]})
             else:
-                identities.append({"contact_uuid": s["contact_uuid"], "participant_name": s["participant_name"]})
+                identities.append({"contact_uuid": row["init_uuid"], "participant_name": row["init_name"]})
         return identities
 
     def _recalc_equal_splits() -> None:
-        if not draft_splits:
+        rows: list[dict[str, Any]] = st.session_state.get(rows_key) or []
+        if not rows:
             return
         new_total = Decimal(str(st.session_state[amt_key])).quantize(
             Decimal("0.01"), rounding=ROUND_HALF_UP
@@ -641,13 +764,13 @@ def open_insert_confirm_modal(
         payer_sel = st.session_state.get(payer_key, "__SELF__")
         payer_uuid = None if payer_sel == "__SELF__" else payer_sel
         recalculated = recalc_equal_splits_client(
-            new_total, _current_split_identities(), payer_uuid
+            new_total, _current_split_identities(rows), payer_uuid
         )
-        for idx, item in enumerate(recalculated):
-            st.session_state[f"hitl_s_{req_seq}_{idx}"] = float(item["share_amount"])
+        for row, item in zip(rows, recalculated):
+            st.session_state[f"hitl_s_{req_seq}_{row['rid']}"] = float(item["share_amount"])
 
     def _on_total_or_payer_change() -> None:
-        if draft_splits and st.session_state.get(mode_key) == "EQUAL":
+        if st.session_state.get(rows_key) and st.session_state.get(mode_key) == "EQUAL":
             _recalc_equal_splits()
 
     def _on_manual_share_change() -> None:
@@ -656,6 +779,104 @@ def open_insert_confirm_modal(
     def _switch_to_equal_mode() -> None:
         st.session_state[mode_key] = "EQUAL"
         _recalc_equal_splits()
+
+    def _make_remove_row(target_rid: int):
+        def _cb() -> None:
+            rows: list[dict[str, Any]] = list(st.session_state.get(rows_key) or [])
+            removed_sel = st.session_state.get(f"hitl_psel_{req_seq}_{target_rid}")
+            new_rows = [r for r in rows if r["rid"] != target_rid]
+
+            for prefix in ("hitl_psel_", "hitl_pprev_", "hitl_ppend_", "hitl_s_", "hitl_st_"):
+                st.session_state.pop(f"{prefix}{req_seq}_{target_rid}", None)
+
+            # Se era il pagatore e non compare altrove, riporta il pagatore a "Tu"
+            if removed_sel and st.session_state.get(payer_key) == removed_sel:
+                still_present = any(
+                    st.session_state.get(f"hitl_psel_{req_seq}_{r['rid']}") == removed_sel
+                    for r in new_rows
+                    if not r["is_self"]
+                )
+                if not still_present:
+                    st.session_state[payer_key] = "__SELF__"
+
+            # Se resta solo "Tu", converte automaticamente in spesa personale
+            if len(new_rows) == 1 and new_rows[0]["is_self"]:
+                only_rid = new_rows[0]["rid"]
+                st.session_state.pop(f"hitl_s_{req_seq}_{only_rid}", None)
+                st.session_state[rows_key] = []
+                st.session_state[payer_key] = "__SELF__"
+                st.session_state[mode_key] = "EQUAL"
+                return
+
+            st.session_state[rows_key] = new_rows
+            if st.session_state.get(mode_key) == "EQUAL":
+                _recalc_equal_splits()
+        return _cb
+
+    def _add_participant_row() -> None:
+        rows: list[dict[str, Any]] = list(st.session_state.get(rows_key) or [])
+        next_rid = int(st.session_state.get(next_rid_key, 0))
+
+        # Se era spesa personale, aggiunge prima "Tu"
+        if not rows:
+            rows.append(
+                {
+                    "rid": next_rid,
+                    "is_self": True,
+                    "init_uuid": None,
+                    "init_name": "Tu",
+                }
+            )
+            st.session_state[f"hitl_s_{req_seq}_{next_rid}"] = float(st.session_state[amt_key])
+            next_rid += 1
+
+        # Sceglie il primo contatto in rubrica non ancora presente nella spesa
+        used_uuids = {
+            st.session_state.get(f"hitl_psel_{req_seq}_{r['rid']}")
+            for r in rows
+            if not r["is_self"]
+        }
+        chosen_contact = next((c for c in contacts_list if c["uuid"] not in used_uuids), None)
+        if chosen_contact is not None:
+            init_uuid: Optional[str] = chosen_contact["uuid"]
+            init_name = chosen_contact["display_name"]
+            init_sel = chosen_contact["uuid"]
+        else:
+            init_uuid = None
+            init_name = ""
+            init_sel = "__ADD_NEW__"
+
+        rows.append(
+            {
+                "rid": next_rid,
+                "is_self": False,
+                "init_uuid": init_uuid,
+                "init_name": init_name,
+            }
+        )
+        st.session_state[f"hitl_psel_{req_seq}_{next_rid}"] = init_sel
+
+        if st.session_state.get(mode_key, "EQUAL") == "EQUAL":
+            st.session_state[f"hitl_s_{req_seq}_{next_rid}"] = 0.0
+            st.session_state[rows_key] = rows
+            st.session_state[next_rid_key] = next_rid + 1
+            _recalc_equal_splits()
+        else:
+            # In quote fisse precompila con l'eventuale differenza positiva residua
+            total_now = Decimal(str(st.session_state[amt_key])).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+            existing_sum = sum(
+                (
+                    Decimal(str(st.session_state.get(f"hitl_s_{req_seq}_{r['rid']}", 0.0)))
+                    for r in rows[:-1]
+                ),
+                Decimal("0.00"),
+            ).quantize(Decimal("0.01"))
+            residual = max(Decimal("0.00"), (total_now - existing_sum).quantize(Decimal("0.01")))
+            st.session_state[f"hitl_s_{req_seq}_{next_rid}"] = float(residual)
+            st.session_state[rows_key] = rows
+            st.session_state[next_rid_key] = next_rid + 1
 
     c1, c2 = st.columns(2)
     with c1:
@@ -690,55 +911,83 @@ def open_insert_confirm_modal(
     has_pending_new_contact = False
     splits_match = True
     total_dec = Decimal(str(edited_amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    active_rows: list[dict[str, Any]] = st.session_state.get(rows_key) or []
 
-    if draft_splits:
-        st.divider()
+    st.divider()
+
+    if not active_rows:
+        sp_c1, sp_c2 = st.columns([3.5, 1.8], vertical_alignment="center")
+        with sp_c1:
+            st.caption("Spesa personale (nessuna quota condivisa).")
+        with sp_c2:
+            st.button(
+                "➕ Dividi con qualcuno",
+                key=f"btn_add_first_p_{req_seq}",
+                on_click=_add_participant_row,
+                use_container_width=True,
+            )
+    else:
         current_mode = st.session_state.get(mode_key, "EQUAL")
-        m_col1, m_col2 = st.columns([3.5, 1.5], vertical_alignment="center")
+        m_col1, m_col2, m_col3 = st.columns([3.2, 1.4, 1.4], vertical_alignment="center")
         with m_col1:
             if current_mode == "EQUAL":
                 st.markdown(
                     '<span class="pp-mode-pill pp-mode-equal">'
-                    '⚖️ Ripartizione paritaria • le quote si aggiornano insieme al totale'
+                    '⚖️ Ripartizione paritaria • le quote seguono il totale'
                     "</span>",
                     unsafe_allow_html=True,
                 )
             else:
                 st.markdown(
                     '<span class="pp-mode-pill pp-mode-custom">'
-                    '📌 Quote fisse • modificare il totale non cambia le singole quote'
+                    '📌 Quote fisse • il totale non altera le singole quote'
                     "</span>",
                     unsafe_allow_html=True,
                 )
         with m_col2:
             if current_mode == "CUSTOM":
                 st.button(
-                    "Dividi in parti uguali",
+                    "Dividi equamente",
                     key=f"btn_eq_{req_seq}",
                     on_click=_switch_to_equal_mode,
                     use_container_width=True,
                 )
+        with m_col3:
+            st.button(
+                "➕ Partecipante",
+                key=f"btn_add_p_{req_seq}",
+                on_click=_add_participant_row,
+                use_container_width=True,
+            )
 
-        for idx, s in enumerate(draft_splits):
-            is_self_row = s["contact_uuid"] is None and s["participant_name"] == "Tu"
-            p_sel_key = f"hitl_psel_{req_seq}_{idx}"
-            p_prev_key = f"hitl_pprev_{req_seq}_{idx}"
-            p_pending_key = f"hitl_ppend_{req_seq}_{idx}"
-            occ_token = f"__OCC__:{s['participant_name']}"
+        if ambiguous_names:
+            st.info(
+                "Trovati più contatti compatibili per: **"
+                + ", ".join(ambiguous_names)
+                + "**. Verifica nella tendina di aver selezionato la persona corretta."
+            )
+
+        for pos, row in enumerate(active_rows):
+            rid = row["rid"]
+            is_self_row = row["is_self"]
+            p_sel_key = f"hitl_psel_{req_seq}_{rid}"
+            p_prev_key = f"hitl_pprev_{req_seq}_{rid}"
+            p_pending_key = f"hitl_ppend_{req_seq}_{rid}"
+            occ_token = f"__OCC__:{row['init_name']}"
 
             if not is_self_row and p_pending_key in st.session_state:
                 st.session_state[p_sel_key] = st.session_state.pop(p_pending_key)
 
             row_options: list[str] = []
             if not is_self_row:
-                if s["contact_uuid"] is None:
+                if row["init_uuid"] is None and row["init_name"]:
                     row_options.append(occ_token)
                 row_options.extend(c["uuid"] for c in contacts_list)
                 row_options.append("__ADD_NEW__")
 
                 if p_sel_key not in st.session_state or st.session_state[p_sel_key] not in row_options:
-                    if s["contact_uuid"] in contact_by_uuid:
-                        st.session_state[p_sel_key] = s["contact_uuid"]
+                    if row["init_uuid"] in contact_by_uuid:
+                        st.session_state[p_sel_key] = row["init_uuid"]
                     elif occ_token in row_options:
                         st.session_state[p_sel_key] = occ_token
                     elif contacts_list:
@@ -746,21 +995,21 @@ def open_insert_confirm_modal(
                     else:
                         st.session_state[p_sel_key] = "__ADD_NEW__"
 
-            sc1, sc2, sc3 = st.columns([3, 2, 2])
+            sc1, sc2, sc3, sc4 = st.columns([3.0, 1.8, 1.6, 0.65], vertical_alignment="bottom")
             with sc1:
                 if is_self_row:
                     st.text_input(
-                        f"Partecipante {idx + 1}",
+                        f"Partecipante {pos + 1}",
                         value="Tu",
                         disabled=True,
-                        key=f"hitl_p_{req_seq}_{idx}",
+                        key=f"hitl_p_{req_seq}_{rid}",
                     )
                     resolved_uuid: Optional[str] = None
                     resolved_name = "Tu"
                     selected_p = "__SELF__"
                 else:
                     selected_p = st.selectbox(
-                        f"Partecipante {idx + 1}",
+                        f"Partecipante {pos + 1}",
                         options=row_options,
                         format_func=_fmt_participant,
                         key=p_sel_key,
@@ -772,7 +1021,7 @@ def open_insert_confirm_modal(
                     if selected_p == "__ADD_NEW__":
                         has_pending_new_contact = True
                         resolved_uuid = None
-                        resolved_name = s["participant_name"]
+                        resolved_name = row["init_name"]
                     elif selected_p.startswith("__OCC__:"):
                         resolved_uuid = None
                         resolved_name = selected_p[len("__OCC__:"):]
@@ -785,11 +1034,11 @@ def open_insert_confirm_modal(
 
             with sc2:
                 share_val = st.number_input(
-                    f"Quota (€) #{idx + 1}",
+                    f"Quota (€) #{pos + 1}",
                     min_value=0.0,
                     step=0.50,
                     format="%.2f",
-                    key=f"hitl_s_{req_seq}_{idx}",
+                    key=f"hitl_s_{req_seq}_{rid}",
                     on_change=_on_manual_share_change,
                 )
 
@@ -799,11 +1048,21 @@ def open_insert_confirm_modal(
             )
             with sc3:
                 st.text_input(
-                    f"Stato #{idx + 1}",
+                    f"Stato #{pos + 1}",
                     value="Saldata" if is_row_payer else "In sospeso",
                     disabled=True,
-                    key=f"hitl_st_{req_seq}_{idx}",
+                    key=f"hitl_st_{req_seq}_{rid}",
                 )
+
+            with sc4:
+                if not is_self_row:
+                    st.button(
+                        "✕",
+                        key=f"hitl_rm_{req_seq}_{rid}",
+                        help="Rimuovi partecipante",
+                        on_click=_make_remove_row(rid),
+                        use_container_width=True,
+                    )
 
             if not is_self_row and selected_p == "__ADD_NEW__":
                 with st.container(border=True):
@@ -811,17 +1070,17 @@ def open_insert_confirm_modal(
                     nc1, nc2 = st.columns(2)
                     with nc1:
                         new_c_name = st.text_input(
-                            "Nome e cognome",
-                            value=s["participant_name"] if s["contact_uuid"] is None else "",
+                            "Nome completo",
+                            value=row["init_name"] if row["init_uuid"] is None else "",
                             placeholder="Es. Marco Bianchi",
-                            key=f"inline_cname_{req_seq}_{idx}",
+                            key=f"inline_cname_{req_seq}_{rid}",
                         )
                     with nc2:
                         new_c_alias = st.text_input(
-                            "Nome breve (opzionale)",
+                            "Soprannome o ruolo (opzionale)",
                             value="",
-                            placeholder="Lascia vuoto se non serve",
-                            key=f"inline_calias_{req_seq}_{idx}",
+                            placeholder="Es. Marco, fratello, coinquilino",
+                            key=f"inline_calias_{req_seq}_{rid}",
                         )
                     nb1, nb2 = st.columns(2)
                     with nb1:
@@ -829,7 +1088,7 @@ def open_insert_confirm_modal(
                             "💾 Salva e seleziona",
                             type="primary",
                             use_container_width=True,
-                            key=f"inline_csave_{req_seq}_{idx}",
+                            key=f"inline_csave_{req_seq}_{rid}",
                         ):
                             if not new_c_name.strip():
                                 st.warning("Inserisci almeno il nome del contatto.")
@@ -853,7 +1112,7 @@ def open_insert_confirm_modal(
                         if st.button(
                             "Annulla nuovo contatto",
                             use_container_width=True,
-                            key=f"inline_ccancel_{req_seq}_{idx}",
+                            key=f"inline_ccancel_{req_seq}_{rid}",
                         ):
                             fallback_opt = st.session_state.get(p_prev_key)
                             if fallback_opt not in row_options or fallback_opt == "__ADD_NEW__":
@@ -890,7 +1149,7 @@ def open_insert_confirm_modal(
             st.warning(
                 f"La somma delle quote (**{format_eur(splits_sum)}**) non coincide con l'importo totale "
                 f"(**{format_eur(total_dec)}**): differenza di **{sign}{format_eur(diff)}**. "
-                "Aggiorna una quota fissa oppure clicca *Dividi in parti uguali*."
+                "Aggiorna una quota fissa oppure clicca *Dividi equamente*."
             )
 
     st.write("")
@@ -943,6 +1202,7 @@ def open_insert_confirm_modal(
                 st.rerun()
             else:
                 st.error(save_res)
+
 
 
 @st.dialog("Conferma modifica spesa", **_DIALOG_KWARGS)
@@ -1226,7 +1486,107 @@ def open_settle_confirm_modal(
             st.rerun()
         else:
             st.error(res_s)
+@st.dialog("Storico transazioni contatto", **_DIALOG_KWARGS)
+def open_contact_history_modal(contact: dict[str, Any]) -> None:
+    c_uuid = contact["uuid"]
+    c_name = contact["display_name"]
+    c_alias = (contact.get("alias") or "").strip()
 
+    subtitle = f"**{c_name}**" + (f" · *{c_alias}*" if c_alias else "")
+    st.markdown(subtitle)
+
+    ok_txs, all_txs = api_request("GET", "/api/transactions", params={"user_id": user_id})
+    if not ok_txs:
+        st.error(all_txs)
+        all_txs = []
+
+    ok_bal, balances_list = api_request("GET", "/api/balances", params={"user_id": user_id})
+    if not ok_bal:
+        balances_list = []
+
+    # Recupera il saldo aperto esatto dal motore contabile
+    open_balance = Decimal("0.00")
+    for b in balances_list:
+        if b.get("contact_uuid") == c_uuid or str(b.get("participant_name", "")).strip().lower() == c_name.strip().lower():
+            open_balance = Decimal(str(b["net_balance"])).quantize(Decimal("0.01"))
+            break
+
+    # Estrae tutte le spese condivise (saldate e in sospeso) con questo contatto
+    history_rows: list[dict[str, Any]] = []
+    for tx in all_txs:
+        splits = tx.get("splits") or []
+        c_split = next(
+            (
+                s for s in splits
+                if s.get("contact_uuid") == c_uuid
+                or (
+                    s.get("contact_uuid") is None
+                    and str(s.get("participant_name", "")).strip().lower() == c_name.strip().lower()
+                )
+            ),
+            None,
+        )
+        if c_split is None:
+            continue
+
+        payer_is_contact = tx.get("payer_id") == c_uuid
+        if payer_is_contact:
+            self_split = next(
+                (s for s in splits if s.get("contact_uuid") is None and s.get("participant_name") == "Tu"),
+                None,
+            )
+            rel_split = self_split or c_split
+        else:
+            rel_split = c_split
+
+        history_rows.append(
+            {
+                "Data": _to_date(tx["date"]).strftime("%d/%m/%Y"),
+                "Descrizione": tx["description"],
+                "Categoria": tx["category"],
+                "Pagato da": tx.get("payer_name") or ("Tu" if tx.get("payer_id") == user_id else c_name),
+                "Totale (€)": float(tx["total_amount"]),
+                "Quota (€)": float(rel_split["share_amount"]),
+                "Stato": "Saldata" if rel_split["status"] == "SETTLED" else "In sospeso",
+            }
+        )
+
+    total_shares = sum((Decimal(str(r["Quota (€)"])) for r in history_rows), Decimal("0.00"))
+    bal_label = (
+        f"+{format_eur(open_balance)}"
+        if open_balance > 0
+        else (f"-{format_eur(abs(open_balance))}" if open_balance < 0 else "0,00 € (in pari)")
+    )
+
+    k1, k2, k3 = st.columns(3)
+    k1.metric("Spese condivise", len(history_rows))
+    k2.metric("Totale quote", format_eur(total_shares))
+    k3.metric("Saldo aperto", bal_label)
+
+    if not history_rows:
+        st.info(f"Nessuna transazione condivisa trovata con {c_name}.")
+    else:
+        st_filter = st.radio(
+            "Filtra per stato",
+            options=["Tutte", "In sospeso", "Saldate"],
+            horizontal=True,
+            key=f"chist_status_{c_uuid}",
+        )
+        target_status = "Saldata" if st_filter == "Saldate" else st_filter
+        filtered = (
+            history_rows
+            if st_filter == "Tutte"
+            else [r for r in history_rows if r["Stato"] == target_status]
+        )
+        if not filtered:
+            st.caption(f"Nessuna transazione con stato '{st_filter}'.")
+        else:
+            st.dataframe(pd.DataFrame(filtered), use_container_width=True, hide_index=True)
+
+    st.write("")
+    if st.button("Chiudi", type="primary", use_container_width=True, key=f"chist_close_{c_uuid}"):
+        st.session_state["contact_history_modal"] = None
+        st.rerun()
 # ==============================================================================
 # Barra di Navigazione Principale (4 menu grandi)
 # ==============================================================================
@@ -1243,6 +1603,7 @@ with st.container(key="pp_nav_bar"):
                 use_container_width=True,
             ):
                 st.session_state["active_page"] = page_id
+                st.session_state["contact_history_modal"] = None
                 st.rerun()
 
 active_page = st.session_state["active_page"]
@@ -1359,7 +1720,53 @@ if active_page == "assistente":
         else:
             st.caption(f"Operazione riconosciuta: **{intent_it}** • Elaborata in **{latency_ms} ms**")
             st.warning(nl_response.get("fallback_message") or "Richiesta non supportata.")
+    # --- Fascia discreta per eventuali alert budget del mese corrente ---
+    today_home = dt.date.today()
+    ok_home_fc, home_forecasts = api_request(
+        "GET",
+        "/api/forecast",
+        params={"user_id": user_id, "month": today_home.month, "year": today_home.year},
+    )
+    if ok_home_fc and home_forecasts:
+        exceeded_fc = [f for f in home_forecasts if f.get("alert_level") == "EXCEEDED"]
+        warning_fc = [f for f in home_forecasts if f.get("alert_level") == "WARNING"]
+        if exceeded_fc or warning_fc:
+            if exceeded_fc and warning_fc:
+                strip_title = "Avvisi budget"
+            elif exceeded_fc:
+                strip_title = "Budget superato"
+            else:
+                strip_title = "Attenzione budget"
 
+            chips_html: list[str] = []
+            for f in exceeded_fc:
+                pct_it = str(f["utilization_pct"]).replace(".", ",")
+                chips_html.append(
+                    f'<span class="pp-alert-chip pp-alert-chip-ex">'
+                    f'🔴 <strong>{f["category"]}</strong> '
+                    f'<span class="pp-alert-pct">{pct_it}%</span>'
+                    f"</span>"
+                )
+            for f in warning_fc:
+                pct_it = str(f["projected_pct"]).replace(".", ",")
+                chips_html.append(
+                    f'<span class="pp-alert-chip pp-alert-chip-wn">'
+                    f'🟠 <strong>{f["category"]}</strong> '
+                    f'<span class="pp-alert-pct">{pct_it}% stimato</span>'
+                    f"</span>"
+                )
+
+            strip_cls = (
+                "pp-budget-strip-exceeded" if exceeded_fc else "pp-budget-strip-warning"
+            )
+            st.markdown(
+                f'<div class="pp-budget-strip {strip_cls}">'
+                f'<span class="pp-budget-strip-title">{strip_title}</span>'
+                f'{"".join(chips_html)}'
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+    
     # --- Sezione Saldi: card interamente cliccabili che si espandono verso il basso ---
     st.divider()
     st.subheader("Riepilogo Saldi")
@@ -1639,25 +2046,45 @@ elif active_page == "storico":
         st.divider()
 
         st.subheader("Elimina una spesa")
-        del_options = {
-            f"{_to_date(t['date']).strftime('%d/%m/%Y')} | {t['category']} | {t['description']} ({format_eur(t['total_amount'])})": t["id"]
-            for t in txs
-        }
-        del_col1, del_col2 = st.columns([4, 1])
-        with del_col1:
-            tx_to_del_label = st.selectbox("Spesa da eliminare", list(del_options.keys()), label_visibility="collapsed")
-        with del_col2:
-            if st.button("🗑️ Elimina", use_container_width=True):
-                ok_del, res_del = api_request(
-                    "DELETE",
-                    f"/api/transactions/{del_options[tx_to_del_label]}",
-                    params={"user_id": user_id},
+        del_search = st.text_input(
+            "Cerca spesa da eliminare",
+            placeholder="Filtra per descrizione, categoria, data o importo...",
+            key="del_tx_search",
+            label_visibility="collapsed",
+        ).strip().lower()
+
+        del_options = {}
+        for t in txs:
+            label = (
+                f"{_to_date(t['date']).strftime('%d/%m/%Y')} | "
+                f"{t['category']} | {t['description']} ({format_eur(t['total_amount'])})"
+            )
+            if not del_search or del_search in label.lower():
+                del_options[label] = t["id"]
+
+        if not del_options:
+            st.caption("Nessuna spesa corrisponde alla ricerca inserita.")
+        else:
+            del_col1, del_col2 = st.columns([4, 1], vertical_alignment="center")
+            with del_col1:
+                tx_to_del_label = st.selectbox(
+                    "Spesa da eliminare",
+                    list(del_options.keys()),
+                    key="del_tx_select",
+                    label_visibility="collapsed",
                 )
-                if ok_del:
-                    notify("Spesa eliminata insieme alle eventuali quote associate.", icon="🗑️")
-                    st.rerun()
-                else:
-                    st.error(res_del)
+            with del_col2:
+                if st.button("🗑️ Elimina", use_container_width=True, key="del_tx_btn"):
+                    ok_del, res_del = api_request(
+                        "DELETE",
+                        f"/api/transactions/{del_options[tx_to_del_label]}",
+                        params={"user_id": user_id},
+                    )
+                    if ok_del:
+                        notify("Spesa eliminata insieme alle eventuali quote associate.", icon="🗑️")
+                        st.rerun()
+                    else:
+                        st.error(res_del)
 
         st.divider()
 
@@ -1666,33 +2093,92 @@ elif active_page == "storico":
         if not shared_txs:
             st.caption("Nessuna spesa condivisa tra quelle visualizzate.")
         else:
+            all_people = sorted(
+                {
+                    str(s["participant_name"])
+                    for t in shared_txs
+                    for s in t["splits"]
+                    if str(s["participant_name"]) != "Tu"
+                },
+                key=str.lower,
+            )
+
+            sf1, sf2, sf3 = st.columns([2, 1.5, 2.5])
+            with sf1:
+                share_person_filter = st.selectbox(
+                    "Persona",
+                    options=["Tutte"] + all_people,
+                    key="share_filter_person",
+                )
+            with sf2:
+                share_status_filter = st.selectbox(
+                    "Stato quote",
+                    options=["Tutte", "In sospeso", "Saldate"],
+                    key="share_filter_status",
+                )
+            with sf3:
+                share_text_filter = st.text_input(
+                    "Cerca",
+                    placeholder="Descrizione, data o categoria...",
+                    key="share_filter_text",
+                ).strip().lower()
+
+            filtered_shared: list[dict[str, Any]] = []
             for t in shared_txs:
-                tx_date_it = _to_date(t["date"]).strftime("%d/%m/%Y")
-                with st.expander(
-                    f"{tx_date_it} — {t['description']} ({format_eur(t['total_amount'])}) • {len(t['splits'])} quote"
-                ):
-                    for s in t["splits"]:
-                        sc1, sc2, sc3, sc4 = st.columns([3, 2, 2, 2])
-                        sc1.write(f"**{s['participant_name']}**")
-                        sc2.write(format_eur(s["share_amount"]))
-                        if s["status"] == "SETTLED":
-                            sc3.success("Saldata")
-                            sc4.write("")
-                        else:
-                            sc3.warning("In sospeso")
-                            if sc4.button("Segna saldata", key=f"settle_{s['id']}"):
-                                ok_s, res_s = api_request(
-                                    "POST",
-                                    f"/api/splits/{s['id']}/settle",
-                                    params={"user_id": user_id},
-                                )
-                                if ok_s:
-                                    notify(
-                                        f"Quota di {s['participant_name']} ({format_eur(s['share_amount'])}) saldata."
+                splits = t["splits"]
+                if share_person_filter != "Tutte":
+                    if not any(s["participant_name"] == share_person_filter for s in splits):
+                        continue
+                if share_status_filter == "In sospeso":
+                    if not any(s["status"] == "PENDING" for s in splits):
+                        continue
+                elif share_status_filter == "Saldate":
+                    if not all(s["status"] == "SETTLED" for s in splits):
+                        continue
+                if share_text_filter:
+                    haystack = (
+                        f"{_to_date(t['date']).strftime('%d/%m/%Y')} "
+                        f"{t['category']} {t['description']}"
+                    ).lower()
+                    if share_text_filter not in haystack:
+                        continue
+                filtered_shared.append(t)
+
+            if len(filtered_shared) != len(shared_txs):
+                st.caption(f"Visualizzate {len(filtered_shared)} di {len(shared_txs)} spese condivise.")
+
+            if not filtered_shared:
+                st.info("Nessuna spesa condivisa corrisponde ai filtri selezionati.")
+            else:
+                for t in filtered_shared:
+                    tx_date_it = _to_date(t["date"]).strftime("%d/%m/%Y")
+                    pending_n = sum(1 for s in t["splits"] if s["status"] == "PENDING")
+                    status_tag = "Saldata" if pending_n == 0 else f"{pending_n} in sospeso"
+                    with st.expander(
+                        f"{tx_date_it} — {t['description']} ({format_eur(t['total_amount'])}) • {len(t['splits'])} quote · {status_tag}"
+                    ):
+                        for s in t["splits"]:
+                            sc1, sc2, sc3, sc4 = st.columns([3, 2, 2, 2])
+                            sc1.write(f"**{s['participant_name']}**")
+                            sc2.write(format_eur(s["share_amount"]))
+                            if s["status"] == "SETTLED":
+                                sc3.success("Saldata")
+                                sc4.write("")
+                            else:
+                                sc3.warning("In sospeso")
+                                if sc4.button("Segna saldata", key=f"settle_{s['id']}"):
+                                    ok_s, res_s = api_request(
+                                        "POST",
+                                        f"/api/splits/{s['id']}/settle",
+                                        params={"user_id": user_id},
                                     )
-                                    st.rerun()
-                                else:
-                                    st.error(res_s)
+                                    if ok_s:
+                                        notify(
+                                            f"Quota di {s['participant_name']} ({format_eur(s['share_amount'])}) saldata."
+                                        )
+                                        st.rerun()
+                                    else:
+                                        st.error(res_s)
 
 
 # ==============================================================================
@@ -1703,22 +2189,25 @@ elif active_page == "rubrica":
     if not ok_contacts:
         contacts = []
 
-    st.subheader("Rubrica Locale Contatti")
+    st.subheader("Rubrica Contatti")
     st.caption(
-        "Ogni contatto ha un codice univoco immutabile: rinominandolo si aggiorna "
-        "automaticamente la visualizzazione nelle quote storiche senza perdere i collegamenti contabili."
+        "Gestisci le persone con cui condividi le spese. "
+        "Il soprannome o ruolo (es. fratello, mamma, coinquilino) aiuta l'assistente a riconoscerle nelle tue frasi."
     )
 
     with st.form("add_contact_form"):
         st.markdown("**Aggiungi nuovo contatto**")
         cc1, cc2 = st.columns(2)
         with cc1:
-            new_name = st.text_input("Nome visualizzato", placeholder="Es. Sara Neri")
+            new_name = st.text_input("Nome completo", placeholder="Es. Sara Neri")
         with cc2:
-            new_alias = st.text_input("Nome breve (opzionale)", placeholder="Es. Sara")
+            new_alias = st.text_input(
+                "Soprannome o ruolo (opzionale)",
+                placeholder="Es. Sara, fratello, coinquilino",
+            )
         if st.form_submit_button("➕ Aggiungi contatto", type="primary"):
             if not new_name.strip():
-                st.warning("Inserisci il nome del contatto.")
+                st.warning("Inserisci il nome completo del contatto.")
             else:
                 ok_c, res_c = api_request(
                     "POST",
@@ -1733,127 +2222,461 @@ elif active_page == "rubrica":
                     st.error(res_c)
 
     st.divider()
-    st.subheader("Contatti in rubrica")
+    h_col1, h_col2 = st.columns([2.5, 2.5], vertical_alignment="center")
+    with h_col1:
+        st.subheader(f"Contatti salvati ({len(contacts)})")
+    with h_col2:
+        contact_search = st.text_input(
+            "Cerca contatto",
+            placeholder="Cerca per nome, soprannome o ruolo...",
+            key="rubrica_search",
+            label_visibility="collapsed",
+        ).strip().lower()
+
     if not contacts:
         st.info("La rubrica è vuota.")
     else:
-        for c in contacts:
-            with st.container(border=True):
-                rc1, rc2, rc3, rc4 = st.columns([3, 2, 2, 1])
-                with rc1:
-                    upd_name = st.text_input(
-                        "Nome", value=c["display_name"], key=f"cname_{c['uuid']}"
-                    )
-                    st.caption(f"Codice univoco: `{c['uuid']}`")
-                with rc2:
-                    upd_alias = st.text_input(
-                        "Nome breve", value=c.get("alias") or "", key=f"calias_{c['uuid']}"
-                    )
-                with rc3:
-                    st.write("")
-                    st.write("")
-                    if st.button("Salva nome", key=f"csave_{c['uuid']}", use_container_width=True):
-                        if not upd_name.strip():
-                            st.warning("Il nome del contatto non può essere vuoto.")
-                        else:
-                            ok_up, res_up = api_request(
-                                "PATCH",
-                                f"/api/contacts/{c['uuid']}",
-                                params={"user_id": user_id},
-                                json_body={"display_name": upd_name.strip(), "alias": upd_alias.strip() or None},
-                            )
-                            if ok_up:
-                                notify(f"Contatto rinominato in '{res_up['display_name']}'.")
-                                st.rerun()
-                            else:
-                                st.error(res_up)
-                with rc4:
-                    st.write("")
-                    st.write("")
-                    if st.button("🗑️", key=f"cdel_{c['uuid']}", help="Elimina contatto", use_container_width=True):
-                        ok_dc, res_dc = api_request(
-                            "DELETE",
-                            f"/api/contacts/{c['uuid']}",
-                            params={"user_id": user_id},
+        filtered_contacts = [
+            c for c in contacts
+            if not contact_search
+            or contact_search in c["display_name"].lower()
+            or contact_search in (c.get("alias") or "").lower()
+        ]
+        if not filtered_contacts:
+            st.caption("Nessun contatto corrisponde alla ricerca.")
+        else:
+            st.caption("Clicca su un contatto per modificarlo, eliminarlo o consultare il suo storico.")
+            c_cols = st.columns(2)
+            for idx, c in enumerate(filtered_contacts):
+                alias_str = (c.get("alias") or "").strip()
+                header_label = (
+                    f"**{c['display_name']}** · *{alias_str}*"
+                    if alias_str
+                    else f"**{c['display_name']}**"
+                )
+                with c_cols[idx % 2]:
+                    with st.container(key=f"contact_card_{c['uuid']}"):
+                        with st.expander(header_label, expanded=False):
+                            ec1, ec2 = st.columns(2)
+                            with ec1:
+                                upd_name = st.text_input(
+                                    "Nome completo",
+                                    value=c["display_name"],
+                                    key=f"cname_{c['uuid']}",
+                                )
+                            with ec2:
+                                upd_alias = st.text_input(
+                                    "Soprannome o ruolo",
+                                    value=alias_str,
+                                    key=f"calias_{c['uuid']}",
+                                )
+
+                            ab1, ab2, ab3 = st.columns([1.8, 2.4, 0.9])
+                            with ab1:
+                                if st.button("💾 Salva", key=f"csave_{c['uuid']}", use_container_width=True):
+                                    if not upd_name.strip():
+                                        st.warning("Il nome completo non può essere vuoto.")
+                                    else:
+                                        ok_up, res_up = api_request(
+                                            "PATCH",
+                                            f"/api/contacts/{c['uuid']}",
+                                            params={"user_id": user_id},
+                                            json_body={
+                                                "display_name": upd_name.strip(),
+                                                "alias": upd_alias.strip() or None,
+                                            },
+                                        )
+                                        if ok_up:
+                                            notify(f"Contatto aggiornato: '{res_up['display_name']}'.")
+                                            st.rerun()
+                                        else:
+                                            st.error(res_up)
+                            with ab2:
+                                if st.button(
+                                    "📜 Vedi storico",
+                                    key=f"chist_{c['uuid']}",
+                                    use_container_width=True,
+                                ):
+                                    st.session_state["contact_history_modal"] = c
+                                    st.rerun()
+                            with ab3:
+                                if st.button(
+                                    "🗑️",
+                                    key=f"cdel_{c['uuid']}",
+                                    help="Elimina contatto",
+                                    use_container_width=True,
+                                ):
+                                    ok_dc, res_dc = api_request(
+                                        "DELETE",
+                                        f"/api/contacts/{c['uuid']}",
+                                        params={"user_id": user_id},
+                                    )
+                                    if ok_dc:
+                                        st.session_state["contact_history_modal"] = None
+                                        notify(
+                                            f"Contatto '{c['display_name']}' eliminato (le spese passate mantengono il nome salvato).",
+                                            icon="🗑️",
+                                        )
+                                        st.rerun()
+                                    else:
+                                        st.error(res_dc)
+
+    modal_contact = st.session_state.get("contact_history_modal")
+    if modal_contact:
+        open_contact_history_modal(modal_contact)
+
+# ==============================================================================
+# PAGINA 4: Budget Mensili, Previsioni & Andamento Mensile
+# ==============================================================================
+elif active_page == "budget":
+    MONTH_NAMES_IT = [
+        "Gen", "Feb", "Mar", "Apr", "Mag", "Giu",
+        "Lug", "Ago", "Set", "Ott", "Nov", "Dic",
+    ]
+
+    def _shift_ym(year: int, month: int, delta_months: int) -> tuple[int, int]:
+        total = year * 12 + (month - 1) + delta_months
+        return total // 12, (total % 12) + 1
+
+    def _ym_label(year: int, month: int) -> str:
+        return f"{MONTH_NAMES_IT[month - 1]} {year}"
+
+    today = dt.date.today()
+
+    st.subheader("Budget e Andamento Spese")
+    budget_view = st.radio(
+        "Seleziona vista",
+        options=["🎯 Budget del mese", "📈 Andamento mensile"],
+        horizontal=True,
+        label_visibility="collapsed",
+        key="budget_view_mode",
+    )
+
+    # --------------------------------------------------------------------------
+    # VISTA 1: Budget del mese (card compatte a 2 colonne + grafico a barre)
+    # --------------------------------------------------------------------------
+    if budget_view == "🎯 Budget del mese":
+        ctl1, ctl2, ctl3 = st.columns([1.2, 1.2, 2.6], vertical_alignment="bottom")
+        with ctl1:
+            sel_month = st.number_input("Mese", min_value=1, max_value=12, value=today.month, step=1)
+        with ctl2:
+            sel_year = st.number_input("Anno", min_value=2020, max_value=2100, value=today.year, step=1)
+        with ctl3:
+            with st.expander("➕ Imposta o aggiorna soglia mensile", expanded=False):
+                with st.form("budget_upsert_form", border=False):
+                    bf1, bf2 = st.columns(2)
+                    with bf1:
+                        b_cat = st.selectbox("Categoria", options=categories)
+                    with bf2:
+                        b_limit = st.number_input(
+                            "Limite mensile (€)",
+                            min_value=1.0,
+                            value=150.0,
+                            step=10.0,
+                            format="%.2f",
                         )
-                        if ok_dc:
+                    if st.form_submit_button("💾 Salva budget", type="primary", use_container_width=True):
+                        ok_b, res_b = api_request(
+                            "POST",
+                            "/api/budgets",
+                            params={"user_id": user_id},
+                            json_body={
+                                "category": b_cat,
+                                "monthly_limit": f"{Decimal(str(b_limit)).quantize(Decimal('0.01'))}",
+                                "month": int(sel_month),
+                                "year": int(sel_year),
+                            },
+                        )
+                        if ok_b:
                             notify(
-                                f"Contatto '{c['display_name']}' eliminato (le spese passate mantengono il nome salvato).",
-                                icon="🗑️",
+                                f"Budget {res_b['category']} ({int(sel_month):02d}/{int(sel_year)}): {format_eur(res_b['monthly_limit'])}"
                             )
                             st.rerun()
                         else:
-                            st.error(res_dc)
+                            st.error(res_b)
 
+        ok_fc, forecasts = api_request(
+            "GET",
+            "/api/forecast",
+            params={"user_id": user_id, "month": int(sel_month), "year": int(sel_year)},
+        )
 
-# ==============================================================================
-# PAGINA 4: Budget Mensili & Previsioni
-# ==============================================================================
-elif active_page == "budget":
-    st.subheader("Budget Mensili e Previsioni di Spesa")
-
-    today = dt.date.today()
-    bc1, bc2 = st.columns(2)
-    with bc1:
-        sel_month = st.number_input("Mese", min_value=1, max_value=12, value=today.month, step=1)
-    with bc2:
-        sel_year = st.number_input("Anno", min_value=2020, max_value=2100, value=today.year, step=1)
-
-    with st.form("budget_upsert_form"):
-        st.markdown("**Imposta o aggiorna soglia mensile**")
-        bf1, bf2 = st.columns(2)
-        with bf1:
-            b_cat = st.selectbox("Categoria", options=categories)
-        with bf2:
-            b_limit = st.number_input("Limite mensile (€)", min_value=1.0, value=150.0, step=10.0, format="%.2f")
-        if st.form_submit_button("💾 Salva budget", type="primary"):
-            ok_b, res_b = api_request(
-                "POST",
-                "/api/budgets",
-                params={"user_id": user_id},
-                json_body={
-                    "category": b_cat,
-                    "monthly_limit": f"{Decimal(str(b_limit)).quantize(Decimal('0.01'))}",
-                    "month": int(sel_month),
-                    "year": int(sel_year),
-                },
+        if not ok_fc:
+            st.error(forecasts)
+        elif not forecasts:
+            st.info(
+                f"Nessun budget configurato per {_ym_label(int(sel_year), int(sel_month))}. "
+                "Apri il riquadro qui sopra per aggiungerne uno."
             )
-            if ok_b:
-                notify(
-                    f"Budget {res_b['category']} ({int(sel_month):02d}/{int(sel_year)}): {format_eur(res_b['monthly_limit'])}"
+        else:
+            # Grafico a barre raggruppate: Speso vs Stima fine mese vs Limite
+            chart_rows: list[dict[str, Any]] = []
+            for item in forecasts:
+                chart_rows.extend(
+                    [
+                        {
+                            "Categoria": item["category"],
+                            "Voce": "Speso finora",
+                            "Importo (€)": float(item["spent_so_far"]),
+                        },
+                        {
+                            "Categoria": item["category"],
+                            "Voce": "Stima fine mese",
+                            "Importo (€)": float(item["projected_total"]),
+                        },
+                        {
+                            "Categoria": item["category"],
+                            "Voce": "Limite mensile",
+                            "Importo (€)": float(item["monthly_limit"]),
+                        },
+                    ]
                 )
-                st.rerun()
-            else:
-                st.error(res_b)
+            df_budget_chart = pd.DataFrame(chart_rows)
+            metric_order = ["Speso finora", "Stima fine mese", "Limite mensile"]
+            metric_colors = ["#10B981", "#F59E0B", "#60A5FA"]
 
-    st.divider()
-    st.subheader(f"Stato Budget e Proiezione ({int(sel_month):02d}/{int(sel_year)})")
+            budget_chart = (
+                alt.Chart(df_budget_chart)
+                .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4)
+                .encode(
+                    x=alt.X("Categoria:N", title=None, axis=alt.Axis(labelAngle=0)),
+                    xOffset=alt.XOffset("Voce:N", sort=metric_order),
+                    y=alt.Y("Importo (€):Q", title="Importo (€)"),
+                    color=alt.Color(
+                        "Voce:N",
+                        sort=metric_order,
+                        scale=alt.Scale(domain=metric_order, range=metric_colors),
+                        legend=alt.Legend(orient="top", title=None),
+                    ),
+                    tooltip=[
+                        alt.Tooltip("Categoria:N", title="Categoria"),
+                        alt.Tooltip("Voce:N", title="Voce"),
+                        alt.Tooltip("Importo (€):Q", title="Importo (€)", format=",.2f"),
+                    ],
+                )
+                .properties(height=270, background="transparent")
+                .configure_view(strokeWidth=0)
+            )
+            st.altair_chart(budget_chart, use_container_width=True)
 
-    ok_fc, forecasts = api_request(
-        "GET",
-        "/api/forecast",
-        params={"user_id": user_id, "month": int(sel_month), "year": int(sel_year)},
-    )
-    if not ok_fc:
-        st.error(forecasts)
-    elif not forecasts:
-        st.info("Nessun budget configurato per il mese selezionato.")
-    else:
-        for item in forecasts:
-            with st.container(border=True):
+            # Card compatte in griglia a 2 colonne
+            fc_cols = st.columns(2)
+            for idx, item in enumerate(forecasts):
                 level = item["alert_level"]
-                if level == "EXCEEDED":
-                    st.error(f"🔴 **{item['category']}** — {item['message']}")
-                elif level == "WARNING":
-                    st.warning(f"🟠 **{item['category']}** — {item['message']}")
-                else:
-                    st.success(f"🟢 **{item['category']}** — {item['message']}")
-
+                dot = "🔴" if level == "EXCEEDED" else ("🟠" if level == "WARNING" else "🟢")
+                status_text = (
+                    "Superato" if level == "EXCEEDED" else ("In attenzione" if level == "WARNING" else "Nei limiti")
+                )
                 progress_val = min(1.0, max(0.0, float(item["utilization_pct"]) / 100.0))
-                st.progress(progress_val)
 
-                k1, k2, k3, k4 = st.columns(4)
-                k1.metric("Speso finora", format_eur(item["spent_so_far"]), f"{item['utilization_pct']}%")
-                k2.metric("Limite mensile", format_eur(item["monthly_limit"]))
-                k3.metric("Stima fine mese", format_eur(item["projected_total"]), f"{item['projected_pct']}%")
-                k4.metric("Spese straordinarie isolate", str(item["outlier_count"]), format_eur(item["outlier_amount"]))
+                with fc_cols[idx % 2]:
+                    with st.container(border=True):
+                        st.markdown(f"{dot} **{item['category']}** · *{status_text}*")
+                        st.caption(item["message"])
+                        st.progress(progress_val)
+                        st.markdown(
+                            f"""
+                            <div class="pp-budget-metrics">
+                                <div class="pp-budget-metric">
+                                    <div class="pp-budget-metric-label">Speso</div>
+                                    <div class="pp-budget-metric-val">{format_eur(item['spent_so_far'])}</div>
+                                    <div class="pp-budget-metric-sub">{item['utilization_pct']}%</div>
+                                </div>
+                                <div class="pp-budget-metric">
+                                    <div class="pp-budget-metric-label">Stima mese</div>
+                                    <div class="pp-budget-metric-val">{format_eur(item['projected_total'])}</div>
+                                    <div class="pp-budget-metric-sub">{item['projected_pct']}%</div>
+                                </div>
+                                <div class="pp-budget-metric">
+                                    <div class="pp-budget-metric-label">Limite</div>
+                                    <div class="pp-budget-metric-val">{format_eur(item['monthly_limit'])}</div>
+                                    <div class="pp-budget-metric-sub">mensile</div>
+                                </div>
+                            </div>
+                            """,
+                            unsafe_allow_html=True,
+                        )
+                        if int(item.get("outlier_count", 0)) > 0:
+                            st.caption(
+                                f"Spese straordinarie isolate: **{item['outlier_count']}** ({format_eur(item['outlier_amount'])})"
+                            )
+
+    # --------------------------------------------------------------------------
+    # VISTA 2: Andamento mensile (grafico impilato per categoria + confronti)
+    # --------------------------------------------------------------------------
+    else:
+        ok_all_txs, all_txs = api_request("GET", "/api/transactions", params={"user_id": user_id})
+        if not ok_all_txs:
+            st.error(all_txs)
+            all_txs = []
+
+        if not all_txs:
+            st.info("Non ci sono ancora spese confermate da confrontare nel tempo.")
+        else:
+            p_col1, p_col2 = st.columns([2, 2])
+            with p_col1:
+                period_choice = st.selectbox(
+                    "Periodo visualizzato",
+                    options=["Ultimi 6 mesi", "Ultimi 12 mesi", f"Anno {today.year}"],
+                    key="trend_period_choice",
+                )
+
+            if period_choice == "Ultimi 6 mesi":
+                ym_window = [_shift_ym(today.year, today.month, -i) for i in range(5, -1, -1)]
+            elif period_choice == "Ultimi 12 mesi":
+                ym_window = [_shift_ym(today.year, today.month, -i) for i in range(11, -1, -1)]
+            else:
+                ym_window = [(today.year, m) for m in range(1, 13)]
+
+            # Include anche il mese precedente all'inizio finestra per il confronto col mese prima
+            prev_before_window = _shift_ym(ym_window[0][0], ym_window[0][1], -1)
+            ym_totals: dict[tuple[int, int], Decimal] = {ym: Decimal("0.00") for ym in ym_window}
+            ym_totals[prev_before_window] = Decimal("0.00")
+            ym_cat_totals: dict[tuple[int, int], dict[str, Decimal]] = {ym: {} for ym in ym_window}
+
+            for tx in all_txs:
+                d = _to_date(tx["date"])
+                ym = (d.year, d.month)
+                amt = Decimal(str(tx["total_amount"])).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                if ym in ym_totals:
+                    ym_totals[ym] += amt
+                if ym in ym_cat_totals:
+                    cat = tx["category"]
+                    ym_cat_totals[ym][cat] = ym_cat_totals[ym].get(cat, Decimal("0.00")) + amt
+
+            month_labels = [_ym_label(y, m) for y, m in ym_window]
+            label_to_ym = {lbl: ym for lbl, ym in zip(month_labels, ym_window)}
+            default_ym = (today.year, today.month) if (today.year, today.month) in ym_window else ym_window[-1]
+            default_lbl = _ym_label(default_ym[0], default_ym[1])
+
+            with p_col2:
+                focus_label = st.selectbox(
+                    "Mese in evidenza (confronto)",
+                    options=month_labels,
+                    index=month_labels.index(default_lbl),
+                    key="trend_focus_month",
+                )
+            focus_ym = label_to_ym[focus_label]
+            prev_ym = _shift_ym(focus_ym[0], focus_ym[1], -1)
+
+            focus_total = ym_totals[focus_ym]
+            prev_total = ym_totals.get(prev_ym, Decimal("0.00"))
+            delta_abs = (focus_total - prev_total).quantize(Decimal("0.01"))
+            if prev_total > Decimal("0.00"):
+                delta_pct = (delta_abs / prev_total * Decimal("100")).quantize(
+                    Decimal("0.1"), rounding=ROUND_HALF_UP
+                )
+                delta_sign = "+" if delta_abs > 0 else ""
+                delta_str = f"{delta_sign}{format_eur(delta_abs)} ({delta_sign}{delta_pct}%) vs {_ym_label(prev_ym[0], prev_ym[1])}"
+            elif focus_total > Decimal("0.00"):
+                delta_str = f"+{format_eur(focus_total)} vs {_ym_label(prev_ym[0], prev_ym[1])}"
+            else:
+                delta_str = f"0,00 € vs {_ym_label(prev_ym[0], prev_ym[1])}"
+
+            # Media sui mesi del periodo che hanno almeno una spesa (o fino al mese corrente)
+            active_months = [ym for ym in ym_window if ym_totals[ym] > Decimal("0.00")]
+            avg_monthly = (
+                (sum((ym_totals[ym] for ym in active_months), Decimal("0.00")) / Decimal(len(active_months))).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                )
+                if active_months
+                else Decimal("0.00")
+            )
+
+            focus_cats = ym_cat_totals[focus_ym]
+            if focus_cats:
+                top_cat, top_cat_amt = max(focus_cats.items(), key=lambda kv: kv[1])
+                top_cat_display = top_cat
+                top_cat_sub = format_eur(top_cat_amt)
+            else:
+                top_cat_display = "—"
+                top_cat_sub = "Nessuna spesa nel mese"
+
+            km1, km2, km3 = st.columns(3)
+            km1.metric(f"Totale {focus_label}", format_eur(focus_total), delta_str, delta_color="inverse")
+            km2.metric(
+                "Media mensile periodo",
+                format_eur(avg_monthly),
+                f"su {len(active_months)} {'mese' if len(active_months) == 1 else 'mesi'} con spese" if active_months else "nessuna spesa",
+                delta_color="off",
+            )
+            km3.metric(f"Categoria principale ({focus_label})", top_cat_display, top_cat_sub, delta_color="off")
+
+            # Dati per grafico a barre impilate + etichetta totale in cima a ogni colonna
+            stacked_rows: list[dict[str, Any]] = []
+            totals_rows: list[dict[str, Any]] = []
+            for ym in ym_window:
+                lbl = _ym_label(ym[0], ym[1])
+                m_tot = ym_totals[ym]
+                totals_rows.append(
+                    {
+                        "Mese": lbl,
+                        "Totale (€)": float(m_tot),
+                        "Etichetta": format_eur(m_tot) if m_tot > 0 else "",
+                    }
+                )
+                for cat, c_amt in sorted(ym_cat_totals[ym].items(), key=lambda kv: kv[1], reverse=True):
+                    stacked_rows.append(
+                        {
+                            "Mese": lbl,
+                            "Categoria": cat,
+                            "Importo (€)": float(c_amt),
+                            "Totale mese (€)": float(m_tot),
+                        }
+                    )
+
+            if not stacked_rows:
+                st.info("Nessuna spesa registrata nel periodo selezionato.")
+            else:
+                df_stacked = pd.DataFrame(stacked_rows)
+                df_totals = pd.DataFrame(totals_rows)
+
+                bars = (
+                    alt.Chart(df_stacked)
+                    .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
+                    .encode(
+                        x=alt.X("Mese:N", sort=month_labels, title=None, axis=alt.Axis(labelAngle=0)),
+                        y=alt.Y("Importo (€):Q", title="Spesa totale (€)"),
+                        color=alt.Color(
+                            "Categoria:N",
+                            legend=alt.Legend(orient="top", title=None, columns=5),
+                        ),
+                        tooltip=[
+                            alt.Tooltip("Mese:N", title="Mese"),
+                            alt.Tooltip("Categoria:N", title="Categoria"),
+                            alt.Tooltip("Importo (€):Q", title="Spesa categoria (€)", format=",.2f"),
+                            alt.Tooltip("Totale mese (€):Q", title="Totale mese (€)", format=",.2f"),
+                        ],
+                    )
+                )
+
+                labels_layer = (
+                    alt.Chart(df_totals)
+                    .mark_text(dy=-8, color="#E2E8F0", fontSize=11, fontWeight="bold")
+                    .encode(
+                        x=alt.X("Mese:N", sort=month_labels),
+                        y=alt.Y("Totale (€):Q"),
+                        text=alt.Text("Etichetta:N"),
+                    )
+                )
+
+                trend_chart = (
+                    alt.layer(bars, labels_layer)
+                    .properties(height=320, background="transparent")
+                    .configure_view(strokeWidth=0)
+                )
+                st.altair_chart(trend_chart, use_container_width=True)
+
+                if focus_cats:
+                    with st.expander(f"Dettaglio categorie di {focus_label}", expanded=False):
+                        cat_breakdown = [
+                            {
+                                "Categoria": cat,
+                                "Speso (€)": float(amt),
+                                "% del mese": f"{(amt / focus_total * Decimal('100')).quantize(Decimal('0.1'))}%"
+                                if focus_total > 0
+                                else "0%",
+                            }
+                            for cat, amt in sorted(focus_cats.items(), key=lambda kv: kv[1], reverse=True)
+                        ]
+                        st.dataframe(pd.DataFrame(cat_breakdown), use_container_width=True, hide_index=True)

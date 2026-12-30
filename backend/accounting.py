@@ -86,47 +86,53 @@ class AccountingEngine:
 
     def _resolve_participant_entries(
         self, raw_name: str, contacts: list[Contact]
-    ) -> tuple[list[tuple[Optional[str], str]], list[str]]:
+    ) -> tuple[list[tuple[Optional[str], str]], list[str], list[str]]:
         """
-        Risolve un partecipante singolo o un gruppo/ruolo (es. 'coinquilini' ->
-        tutti i contatti in rubrica con nome breve 'coinquilino').
+        Risolve un partecipante singolo o un gruppo/ruolo.
+        Restituisce (entries, unresolved_names, ambiguous_names).
+        In caso di omonimia al singolare mantiene UNA sola voce e segnala l'ambiguità.
         """
         if self._is_self(raw_name):
-            return [(None, "Tu")], []
+            return [(None, "Tu")], [], []
 
         cleaned = self._strip_italian_article(raw_name)
         if not cleaned:
-            return [], []
+            return [], [], []
 
-        # 1) Match su nome esatto di una persona
-        for c in contacts:
-            if c.display_name.strip().lower() == cleaned:
-                return [(c.uuid, c.display_name)], []
+        # 1) Match su nome completo esatto
+        exact_name_matches = [
+            c for c in contacts if c.display_name.strip().lower() == cleaned
+        ]
+        if exact_name_matches:
+            ambiguous = [raw_name.strip()] if len(exact_name_matches) > 1 else []
+            return [(exact_name_matches[0].uuid, exact_name_matches[0].display_name)], [], ambiguous
 
-        # 2) Match su alias (anche plurale: 'coinquilini' -> tutti i 'coinquilino')
+        # 2) Match su soprannome/ruolo (anche plurale fallback es. 'coinquilini' -> 'coinquilino')
         variants = self._alias_variants(cleaned)
         alias_matches = [
             c for c in contacts
             if c.alias and c.alias.strip().lower() in variants
         ]
         if alias_matches:
-            exact_alias_only = [
+            exact_alias = [
                 c for c in alias_matches if c.alias and c.alias.strip().lower() == cleaned
             ]
-            if len(alias_matches) > 1 and not exact_alias_only:
-                return [(c.uuid, c.display_name) for c in alias_matches], []
-            if len(exact_alias_only) == 1:
-                return [(exact_alias_only[0].uuid, exact_alias_only[0].display_name)], []
-            if cleaned != (alias_matches[0].alias or "").strip().lower():
-                return [(c.uuid, c.display_name) for c in alias_matches], []
-            return [(alias_matches[0].uuid, alias_matches[0].display_name)], []
+            if not exact_alias:
+                # Variante plurale: espande tutti i contatti del gruppo
+                return [(c.uuid, c.display_name) for c in alias_matches], [], []
+            ambiguous = [raw_name.strip()] if len(exact_alias) > 1 else []
+            return [(exact_alias[0].uuid, exact_alias[0].display_name)], [], ambiguous
 
-        # 3) Prima corrispondenza sul prefisso del nome (es. 'loris' -> 'loris di tullio')
-        for c in contacts:
-            if c.display_name.strip().lower().startswith(f"{cleaned} "):
-                return [(c.uuid, c.display_name)], []
+        # 3) Match sul prefisso del nome (es. 'Marco' -> 'Marco Rossi', 'Marco Bianchi')
+        prefix_matches = [
+            c for c in contacts if c.display_name.strip().lower().startswith(f"{cleaned} ")
+        ]
+        if prefix_matches:
+            ambiguous = [raw_name.strip()] if len(prefix_matches) > 1 else []
+            return [(prefix_matches[0].uuid, prefix_matches[0].display_name)], [], ambiguous
 
-        return [(None, raw_name.strip())], [raw_name.strip()]
+        return [(None, raw_name.strip())], [raw_name.strip()], []
+
 
     def _resolve_participant_key(
         self, raw_name: str, contacts: list[Contact]
@@ -183,22 +189,27 @@ class AccountingEngine:
         custom_shares: list[CustomShareInput],
         contacts: list[Contact],
         payer_key: tuple[Optional[str], str],
+        ambiguous_out: Optional[list[str]] = None,
     ) -> tuple[list[SplitBase], list[str]]:
         """
-        Calcola quote personalizzate (supportando anche gruppi come 'coinquilini'
-        in custom_shares) e distribuisce l'eventuale residuo tra gli altri partecipanti.
+        Calcola quote personalizzate (supportando anche gruppi in custom_shares)
+        e distribuisce l'eventuale residuo tra gli altri partecipanti.
         """
         total_cents = _to_cents(total_amount)
         unresolved: list[str] = []
         explicit_map: dict[tuple[Optional[str], str], int] = {}
 
         for item in custom_shares:
-            entries, entry_unresolved = self._resolve_participant_entries(
+            entries, entry_unresolved, entry_ambiguous = self._resolve_participant_entries(
                 item.participant_name, contacts
             )
             for name in entry_unresolved:
                 if name not in unresolved:
                     unresolved.append(name)
+            if ambiguous_out is not None:
+                for name in entry_ambiguous:
+                    if name not in ambiguous_out:
+                        ambiguous_out.append(name)
             share_cents = _to_cents(item.amount)
             for key in entries:
                 explicit_map[key] = explicit_map.get(key, 0) + share_cents
@@ -267,37 +278,49 @@ class AccountingEngine:
         description = payload.description or f"Spesa {category}"
 
         unresolved: list[str] = []
+        ambiguous: list[str] = []
 
-        # Risoluzione del pagatore
+        # Risoluzione del pagatore (rilevando eventuale omonimia al singolare)
         if self._is_self(payload.payer_name):
             payer_id = user_id
             payer_name = "Tu"
             payer_key: tuple[Optional[str], str] = (None, "Tu")
         else:
             assert payload.payer_name is not None
-            payer_contact = self.resolve_contact(payload.payer_name, contacts)
-            if payer_contact is not None:
-                payer_id = payer_contact.uuid
-                payer_name = payer_contact.display_name
-                payer_key = (payer_contact.uuid, payer_contact.display_name)
+            p_entries, p_unres, p_amb = self._resolve_participant_entries(
+                payload.payer_name, contacts
+            )
+            for name in p_amb:
+                if name not in ambiguous:
+                    ambiguous.append(name)
+            if p_entries and p_entries[0][0] is not None:
+                payer_id = p_entries[0][0]
+                payer_name = p_entries[0][1]
+                payer_key = p_entries[0]
             else:
                 payer_id = user_id
                 payer_name = payload.payer_name.strip()
                 payer_key = (None, payer_name)
-                unresolved.append(payer_name)
+                for name in p_unres:
+                    if name not in unresolved:
+                        unresolved.append(name)
 
-        # Risoluzione partecipanti (espandendo gruppi come 'coinquilini')
+        # Risoluzione partecipanti
         resolved_participants: list[tuple[Optional[str], str]] = []
         for raw_p in payload.participants:
-            entries, entry_unresolved = self._resolve_participant_entries(raw_p, contacts)
+            entries, entry_unresolved, entry_ambiguous = self._resolve_participant_entries(
+                raw_p, contacts
+            )
             for name in entry_unresolved:
                 if name not in unresolved:
                     unresolved.append(name)
+            for name in entry_ambiguous:
+                if name not in ambiguous:
+                    ambiguous.append(name)
             for key in entries:
                 if key not in resolved_participants:
                     resolved_participants.append(key)
 
-        # Assicura che il pagatore sia incluso se la spesa è condivisa
         if resolved_participants and payer_key not in resolved_participants:
             resolved_participants.insert(0, payer_key)
 
@@ -313,7 +336,6 @@ class AccountingEngine:
             raise ValueError("Importo totale mancante o non valido nella frase.")
 
         # Gestione mista: totale esplicito + quota "a testa" per gli altri partecipanti
-        # (es. "ho speso 16 euro, i miei coinquilini devono darmi 4 euro a testa")
         effective_custom_shares = list(payload.custom_shares)
         if (
             not effective_custom_shares
@@ -344,6 +366,7 @@ class AccountingEngine:
                 custom_shares=effective_custom_shares,
                 contacts=contacts,
                 payer_key=payer_key,
+                ambiguous_out=ambiguous,
             )
             for name in custom_unresolved:
                 if name not in unresolved:
@@ -369,7 +392,9 @@ class AccountingEngine:
             split_mode="CUSTOM" if effective_custom_shares else "EQUAL",
             splits=splits,
             unresolved_participants=unresolved,
+            ambiguous_participants=ambiguous,
         )
+
 
 
     def calculate_balances(

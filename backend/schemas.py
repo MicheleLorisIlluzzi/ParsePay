@@ -156,6 +156,8 @@ class TransactionDraft(BaseModel):
     split_mode: Literal["EQUAL", "CUSTOM"] = "EQUAL"
     splits: list[SplitBase] = Field(default_factory=list)
     unresolved_participants: list[str] = Field(default_factory=list)
+    ambiguous_participants: list[str] = Field(default_factory=list)
+
 
 
 class TransactionUpdate(BaseModel):

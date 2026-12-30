@@ -89,32 +89,23 @@ class ConfirmTransactionRequest(BaseModel):
 def _build_user_context(
     contacts: list[Contact], balances: list[dict[str, Any]]
 ) -> str:
-    bal_map = {str(b["participant_name"]): Decimal(str(b["net_balance"])) for b in balances}
-    lines: list[str] = []
-    seen: set[str] = set()
+    contact_lines = [
+        f"- {c.display_name} | soprannome/ruolo: {c.alias or 'nessuno'}"
+        for c in contacts
+    ]
+    balance_lines = []
+    for b in balances:
+        name = str(b["participant_name"])
+        bal = Decimal(str(b["net_balance"]))
+        if bal > 0:
+            balance_lines.append(f"- {name}: ti deve {bal:.2f} €")
+        elif bal < 0:
+            balance_lines.append(f"- {name}: gli devi {abs(bal):.2f} €")
 
-    for c in contacts:
-        seen.add(c.display_name)
-        alias_part = f" (ruolo/nome breve: {c.alias})" if c.alias else ""
-        bal = bal_map.get(c.display_name)
-        if bal is not None and bal > 0:
-            bal_part = f" — saldo aperto: ti deve {bal:.2f} €"
-        elif bal is not None and bal < 0:
-            bal_part = f" — saldo aperto: gli devi {abs(bal):.2f} €"
-        else:
-            bal_part = " — saldo: in pari"
-        lines.append(f"- {c.display_name}{alias_part}{bal_part}")
+    contacts_sec = "\n".join(contact_lines) if contact_lines else "(nessun contatto salvato)"
+    balances_sec = "\n".join(balance_lines) if balance_lines else "(tutti in pari)"
+    return f"RUBRICA CONTATTI:\n{contacts_sec}\n\nSALDI APERTI:\n{balances_sec}"
 
-    for name, bal in bal_map.items():
-        if name not in seen:
-            bal_part = (
-                f"ti deve {bal:.2f} €" if bal > 0 else f"gli devi {abs(bal):.2f} €"
-            )
-            lines.append(f"- {name} (occasionale) — saldo aperto: {bal_part}")
-
-    if not lines:
-        return "Nessun contatto in rubrica e nessun saldo aperto."
-    return "\n".join(lines)
 
 
 class TransactionController:
@@ -149,7 +140,7 @@ class TransactionController:
         user_context = _build_user_context(contacts, balances)
 
         try:
-            payload = self.parser.parse(req.text)
+            payload = self.parser.parse(req.text, user_context=user_context)
         except LLMProviderError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
         except NLParserError:

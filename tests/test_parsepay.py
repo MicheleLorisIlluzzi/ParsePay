@@ -597,3 +597,246 @@ def test_fr11_nl_update_and_delete_disambiguation_flow(make_client) -> None:
     )
     assert del_res.status_code == 204
     assert len(client.get("/api/transactions", params={"user_id": user["id"]}).json()) == 1
+
+# ==============================================================================
+# Nuove feature — Context Injection, Omonimia, Quote Fisse e Saldo Parziale FIFO
+# ==============================================================================
+
+def test_context_injection_passes_contacts_and_balances_to_llm(make_client) -> None:
+    llm_json = json.dumps(
+        {
+            "intent": "INSERT_EXPENSE",
+            "total_amount": 50.00,
+            "date": "2026-12-28",
+            "category": "Ristoranti",
+            "description": "Cena con i genitori",
+            "payer_name": "Tu",
+            "participants": ["Maria Esposito", "Giuseppe Esposito"],
+            "custom_shares": [],
+        }
+    )
+    client, provider = make_client([llm_json])
+    user = _setup_user_with_tos(client)
+
+    client.post(
+        "/api/contacts",
+        params={"user_id": user["id"]},
+        json={"display_name": "Maria Esposito", "alias": "mamma"},
+    )
+    client.post(
+        "/api/contacts",
+        params={"user_id": user["id"]},
+        json={"display_name": "Giuseppe Esposito", "alias": "papà"},
+    )
+    marco = client.post(
+        "/api/contacts",
+        params={"user_id": user["id"]},
+        json={"display_name": "Marco Rossi", "alias": "migliore amico"},
+    ).json()
+
+    # Crea un saldo aperto verso Marco Rossi per verificare l'iniezione dei saldi
+    client.post(
+        "/api/transactions/confirm",
+        json={
+            "user_id": user["id"],
+            "draft": {
+                "total_amount": "20.00",
+                "date": "2026-12-20",
+                "category": "Svago",
+                "description": "Cinema con Marco",
+                "payer_id": user["id"],
+                "payer_name": "Tu",
+                "splits": [
+                    {"contact_uuid": None, "participant_name": "Tu", "share_amount": "10.00", "status": "SETTLED"},
+                    {"contact_uuid": marco["uuid"], "participant_name": "Marco Rossi", "share_amount": "10.00", "status": "PENDING"},
+                ],
+                "unresolved_participants": [],
+            },
+        },
+    )
+
+    resp = client.post(
+        "/api/nl/parse",
+        json={"user_id": user["id"], "text": "Ho pagato 50 euro di cena con i miei genitori"},
+    )
+    assert resp.status_code == 200
+    assert len(provider.prompts_received) == 1
+
+    sent_prompt = provider.prompts_received[0]
+    assert "Maria Esposito" in sent_prompt
+    assert "mamma" in sent_prompt
+    assert "Giuseppe Esposito" in sent_prompt
+    assert "Marco Rossi" in sent_prompt
+
+    draft = resp.json()["draft"]
+    names = [s["participant_name"] for s in draft["splits"]]
+    assert names == ["Tu", "Maria Esposito", "Giuseppe Esposito"]
+
+
+def test_homonym_singular_creates_single_split_and_flags_ambiguity(make_client) -> None:
+    llm_json = json.dumps(
+        {
+            "intent": "INSERT_EXPENSE",
+            "total_amount": 30.00,
+            "date": "2026-12-28",
+            "category": "Altro",
+            "description": "Prestito a Marco",
+            "payer_name": "Tu",
+            "participants": ["Tu", "Marco"],
+            "custom_shares": [],
+        }
+    )
+    client, _ = make_client([llm_json])
+    user = _setup_user_with_tos(client)
+
+    client.post(
+        "/api/contacts",
+        params={"user_id": user["id"]},
+        json={"display_name": "Marco Rossi", "alias": "migliore amico"},
+    )
+    client.post(
+        "/api/contacts",
+        params={"user_id": user["id"]},
+        json={"display_name": "Marco Bianchi", "alias": "amico"},
+    )
+
+    resp = client.post(
+        "/api/nl/parse",
+        json={"user_id": user["id"], "text": "Ho speso 30 euro con Marco"},
+    )
+    assert resp.status_code == 200
+    draft = resp.json()["draft"]
+
+    # Non deve espandere entrambi gli omonimi: 2 righe totali (Tu + 1 Marco)
+    assert len(draft["splits"]) == 2
+    assert "Marco" in draft["ambiguous_participants"]
+
+
+def test_share_per_person_creates_custom_splits_for_group(make_client) -> None:
+    llm_json = json.dumps(
+        {
+            "intent": "INSERT_EXPENSE",
+            "total_amount": 40.00,
+            "share_per_person": 5.00,
+            "date": "2026-12-29",
+            "category": "Ristoranti",
+            "description": "Pizza con i fratelli",
+            "payer_name": "Tu",
+            "participants": ["Carlo Esposito", "Chiara Esposito", "Davide Conti"],
+            "custom_shares": [],
+        }
+    )
+    client, _ = make_client([llm_json])
+    user = _setup_user_with_tos(client)
+
+    for full_name, alias in [
+        ("Carlo Esposito", "fratello"),
+        ("Chiara Esposito", "sorella"),
+        ("Davide Conti", "fratellastro"),
+    ]:
+        client.post(
+            "/api/contacts",
+            params={"user_id": user["id"]},
+            json={"display_name": full_name, "alias": alias},
+        )
+
+    resp = client.post(
+        "/api/nl/parse",
+        json={"user_id": user["id"], "text": "Ho speso 40 euro con i miei fratelli, loro devono darmi 5 euro a testa"},
+    )
+    assert resp.status_code == 200
+    draft = resp.json()["draft"]
+    assert draft["split_mode"] == "CUSTOM"
+
+    shares_by_name = {s["participant_name"]: Decimal(s["share_amount"]) for s in draft["splits"]}
+    assert shares_by_name == {
+        "Tu": Decimal("25.00"),
+        "Carlo Esposito": Decimal("5.00"),
+        "Chiara Esposito": Decimal("5.00"),
+        "Davide Conti": Decimal("5.00"),
+    }
+
+
+def test_settle_balance_nl_and_fifo_partial_settlement_preserves_budgets(make_client) -> None:
+    settle_json = json.dumps(
+        {
+            "intent": "SETTLE_BALANCE",
+            "settlement_target": "Loris De Luca",
+            "settlement_amount": 15.00,
+            "participants": [],
+            "custom_shares": [],
+        }
+    )
+    client, _ = make_client([settle_json])
+    user = _setup_user_with_tos(client)
+
+    loris = client.post(
+        "/api/contacts",
+        params={"user_id": user["id"]},
+        json={"display_name": "Loris De Luca", "alias": "coinquilino foggia"},
+    ).json()
+
+    # 2 spese aperte in mesi diversi: 10€ (Nov) + 20€ (Dic) = credito netto +30€
+    for tx_date, desc, total, share in [
+        ("2026-11-10", "Spesa novembre", "20.00", "10.00"),
+        ("2026-12-10", "Bolletta dicembre", "40.00", "20.00"),
+    ]:
+        client.post(
+            "/api/transactions/confirm",
+            json={
+                "user_id": user["id"],
+                "draft": {
+                    "total_amount": total,
+                    "date": tx_date,
+                    "category": "Casa e Bollette",
+                    "description": desc,
+                    "payer_id": user["id"],
+                    "payer_name": "Tu",
+                    "splits": [
+                        {"contact_uuid": None, "participant_name": "Tu", "share_amount": share, "status": "SETTLED"},
+                        {"contact_uuid": loris["uuid"], "participant_name": "Loris De Luca", "share_amount": share, "status": "PENDING"},
+                    ],
+                    "unresolved_participants": [],
+                },
+            },
+        )
+
+    # Step 1: /api/nl/parse propone la bozza di saldo senza modificare il DB
+    nl_resp = client.post(
+        "/api/nl/parse",
+        json={"user_id": user["id"], "text": "Loris mi ha ridato 15 euro"},
+    )
+    assert nl_resp.status_code == 200
+    body = nl_resp.json()
+    assert body["intent"] == "SETTLE_BALANCE"
+    assert body["settlement_draft"]["participant_name"] == "Loris De Luca"
+    assert Decimal(body["settlement_draft"]["proposed_amount"]) == Decimal("15.00")
+
+    # Step 2: Conferma saldo parziale di 15€ -> chiude la spesa di Nov (10€) e scala 5€ da Dic (restano 15€)
+    settle_partial = client.post(
+        "/api/balances/settle",
+        json={"user_id": user["id"], "participant_name": "Loris De Luca", "amount": "15.00"},
+    )
+    assert settle_partial.status_code == 200
+    assert Decimal(settle_partial.json()["remaining_net_balance"]) == Decimal("15.00")
+
+    # Verifica che i totali storici delle 2 spese restino intatti (budget mensili preservati)
+    txs = client.get("/api/transactions", params={"user_id": user["id"]}).json()
+    tx_by_desc = {t["description"]: t for t in txs}
+    assert Decimal(tx_by_desc["Spesa novembre"]["total_amount"]) == Decimal("20.00")
+    assert Decimal(tx_by_desc["Bolletta dicembre"]["total_amount"]) == Decimal("40.00")
+
+    # La quota di novembre di Loris deve risultare completamente SETTLED (FIFO)
+    nov_loris = [s for s in tx_by_desc["Spesa novembre"]["splits"] if s["contact_uuid"] == loris["uuid"]]
+    assert all(s["status"] == "SETTLED" for s in nov_loris)
+
+    # Step 3: Saldo dei restanti 15€ azzera il saldo aperto
+    settle_rest = client.post(
+        "/api/balances/settle",
+        json={"user_id": user["id"], "participant_name": "Loris De Luca", "amount": "15.00"},
+    )
+    assert settle_rest.status_code == 200
+    assert Decimal(settle_rest.json()["remaining_net_balance"]) == Decimal("0.00")
+
+    balances_final = client.get("/api/balances", params={"user_id": user["id"]}).json()
+    assert all(b["participant_name"] != "Loris De Luca" for b in balances_final)
