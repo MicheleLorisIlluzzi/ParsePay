@@ -109,7 +109,7 @@ Contenuto di `.env`:
 
 ```env
 GEMINI_API_KEY=inserisci_qui_la_tua_api_key
-GEMINI_MODEL=gemini-2.5-flash-lite
+GEMINI_MODEL=gemini-3.5-flash-lite
 DATABASE_URL=sqlite:///./parsepay.db
 BACKEND_URL=[http://127.0.0.1:8000](http://127.0.0.1:8000)
 ```
