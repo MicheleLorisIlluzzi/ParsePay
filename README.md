@@ -1,6 +1,6 @@
 # 💳 ParsePay
 
-**ParsePay** è un'applicazione web *Natural Language First* per la gestione delle spese personali e condivise. Permette di registrare, dividere, cercare, modificare, eliminare e saldare spese scrivendo liberamente in italiano, combinando un **Semantic Parser basato su LLM** con un **motore contabile deterministico** e controlli **Human-in-the-Loop (HITL)** prima di ogni scrittura su database.
+**ParsePay** è un'applicazione web *Natural Language First* per la gestione delle spese personali e condivise. Permette di registrare, dividere, cercare, modificare, eliminare e saldare spese scrivendo liberamente in linguaggio naturale, combinando un **Semantic Parser basato su LLM** con un **motore contabile deterministico** e controlli **Human-in-the-Loop (HITL)** prima di ogni scrittura su database.
 
 ---
 
