@@ -1,10 +1,25 @@
 # 💳 ParsePay
 
-**ParsePay** è un'applicazione web *Natural Language First* per la gestione delle spese personali e condivise. Permette di registrare, dividere, cercare, modificare, eliminare e saldare spese scrivendo liberamente in linguaggio naturale, combinando un **Semantic Parser basato su LLM** con un **motore contabile deterministico** e controlli **Human-in-the-Loop (HITL)** prima di ogni scrittura su database.
+**ParsePay** è un'applicazione web *Natural Language First* per la gestione delle spese personali e condivise. Permette di registrare, dividere, cercare, modificare, eliminare e saldare spese scrivendo liberamente in italiano, combinando un **Semantic Parser basato su LLM** con un **motore contabile deterministico** e controlli **Human-in-the-Loop (HITL)** prima di ogni scrittura su database.
+
+---
+
+## 📸 Anteprima
+
+![Assistente, Avvisi Budget e Saldi](docs/screenshots/home.png)
+
+| Conferma Human-in-the-Loop (HITL) | Rubrica Contatti & Ruoli |
+| :---: | :---: |
+| ![Card di conferma HITL](docs/screenshots/hitl-modal.png) | ![Rubrica Contatti](docs/screenshots/rubrica.png) |
+
+| Budget del mese & Outlier | Andamento mensile impilato |
+| :---: | :---: |
+| ![Budget del mese](docs/screenshots/budget.png) | ![Andamento mensile](docs/screenshots/andamento.png) |
 
 ---
 
 ## ✨ Funzionalità principali
+
 
 * **💬 Assistente in Linguaggio Naturale (`INSERT`, `QUERY`, `UPDATE`, `DELETE`, `SETTLE`):**
   * Inserimento di spese personali e condivise con risoluzione semantica dei gruppi e dei ruoli dalla rubrica (es. *"con i miei fratelli"*, *"con i coinquilini di Foggia"*), con grounding rigoroso sulla rubrica locale.
